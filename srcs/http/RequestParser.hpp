@@ -1,0 +1,42 @@
+#ifndef REQUESTPARSER_HPP
+#define REQUESTPARSER_HPP
+
+#include <cstddef>
+#include <string>
+
+#include "http/HttpRequest.hpp"
+
+// Incremental HTTP request parser: the bytes of a request may arrive in any
+// number of pieces. Each client connection owns one parser.
+class RequestParser
+{
+public:
+    enum Status
+    {
+        NEED_MORE,      // not enough bytes yet
+        HEADERS_DONE,   // headers complete: route the request, then call setBodyLimit()
+        DONE,           // the whole request is in getRequest()
+        FAILED          // invalid request: answer with getErrorStatus()
+    };
+
+    RequestParser();
+    ~RequestParser();
+
+    void               append(const char* data, size_t length);
+    Status             parse();
+    void               setBodyLimit(size_t maxBytes);  // 0 = unlimited
+    int                getErrorStatus() const;         // 400, 411, 413, 414, 431, 501 or 505
+    const HttpRequest& getRequest() const;
+    void               reset();                        // prepare for the next request
+
+private:
+    RequestParser(const RequestParser& other);            // one per connection: not copyable
+    RequestParser& operator=(const RequestParser& other);
+
+    std::string _buffer;        // received bytes that are not parsed yet
+    HttpRequest _request;
+    size_t      _bodyLimit;
+    int         _errorStatus;
+};
+
+#endif
