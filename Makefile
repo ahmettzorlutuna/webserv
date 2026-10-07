@@ -19,10 +19,10 @@ OBJ_DIR     := obj
 MAIN_SRCS       := main.cpp
 CONFIG_SRCS     :=
 CORE_SRCS       :=
-HTTP_SRCS       :=
+HTTP_SRCS       := http/StatusCodes.cpp
 HANDLER_SRCS    :=
 CGI_SRCS        :=
-UTILS_SRCS      :=
+UTILS_SRCS      := utils/StringUtils.cpp
 
 SRCS    := $(addprefix $(SRC_DIR)/, $(MAIN_SRCS) $(CONFIG_SRCS) $(CORE_SRCS) \
             $(HTTP_SRCS) $(HANDLER_SRCS) $(CGI_SRCS) $(UTILS_SRCS))
