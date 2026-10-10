@@ -200,7 +200,17 @@ std::string LocationConfig::getErrorPage(int status) const
 
 std::string LocationConfig::mapToFilesystem(const std::string& uriPath) const
 {
-    // TODO(phase 2, core): when _alias is set, replace the location prefix with it
-    // (subject example: "/kapouet/pouic" with alias "/tmp/www" -> "/tmp/www/pouic").
-    return _root + uriPath;
+    // root (nginx): the whole URI is appended: root "./www", "/a/b" -> "./www/a/b".
+    if (_alias.empty())
+        return _root + uriPath;
+    // alias (subject's /kapouet example): the location prefix is replaced:
+    // location "/kapouet", alias "/tmp/www", "/kapouet/pouic" -> "/tmp/www/pouic".
+    // A trailing '/' of the prefix stays in the result, so "/" keeps its slash too.
+    size_t prefixLength = _path.size();
+    if (prefixLength > 0 && _path[prefixLength - 1] == '/')
+        --prefixLength;
+    std::string rest = uriPath.substr(std::min(prefixLength, uriPath.size()));
+    if (!rest.empty() && rest[0] != '/')
+        rest = "/" + rest;
+    return _alias + rest;
 }
