@@ -18,7 +18,8 @@ OBJ_DIR     := obj
 
 MAIN_SRCS       := main.cpp
 
-CONFIG_SRCS     := config/LocationConfig.cpp \
+CONFIG_SRCS     := config/ConfigParser.cpp \
+                   config/LocationConfig.cpp \
                    config/ServerConfig.cpp
 
 CORE_SRCS       :=
