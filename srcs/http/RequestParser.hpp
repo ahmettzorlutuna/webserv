@@ -37,6 +37,11 @@ private:
     // Returns false and leaves _buffer untouched while no "\n" has arrived yet.
     bool extractLine(std::string& line);
 
+    // Splits "GET /a?x=1 HTTP/1.1" at single spaces. Returns false unless there are
+    // exactly three non-empty parts; the outputs are only meaningful when it returns true.
+    static bool splitRequestLine(const std::string& line, std::string& method,
+                                 std::string& target, std::string& version);
+
     std::string _buffer;       // received bytes that are not parsed yet
     HttpRequest _request;
     size_t      _bodyLimit;

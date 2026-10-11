@@ -30,6 +30,25 @@ bool RequestParser::extractLine(std::string& line)
     return true;
 }
 
+bool RequestParser::splitRequestLine(const std::string& line, std::string& method,
+                                     std::string& target, std::string& version)
+{
+    const std::string::size_type firstSpace = line.find(' ');
+    if (firstSpace == std::string::npos)
+        return false;
+    const std::string::size_type secondSpace = line.find(' ', firstSpace + 1);
+    if (secondSpace == std::string::npos)
+        return false;
+
+    method = line.substr(0, firstSpace);
+    target = line.substr(firstSpace + 1, secondSpace - firstSpace - 1);
+    version = line.substr(secondSpace + 1);
+
+    // An empty part means two spaces in a row; a space inside the version means a 4th part.
+    return !method.empty() && !target.empty() && !version.empty()
+        && version.find(' ') == std::string::npos;
+}
+
 RequestParser::Status RequestParser::parse()
 {
     // TODO(phase 2, http): state machine over _buffer:
