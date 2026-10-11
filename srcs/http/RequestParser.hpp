@@ -33,7 +33,11 @@ private:
     RequestParser(const RequestParser& other);            // one per connection: not copyable
     RequestParser& operator=(const RequestParser& other);
 
-    std::string _buffer;        // received bytes that are not parsed yet
+    // Moves the first complete line out of _buffer, without its "\r\n" or "\n".
+    // Returns false and leaves _buffer untouched while no "\n" has arrived yet.
+    bool extractLine(std::string& line);
+
+    std::string _buffer;       // received bytes that are not parsed yet
     HttpRequest _request;
     size_t      _bodyLimit;
     int         _errorStatus;

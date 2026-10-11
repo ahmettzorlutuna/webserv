@@ -14,6 +14,22 @@ void RequestParser::append(const char* data, size_t length)
     _buffer.append(data, length);
 }
 
+bool RequestParser::extractLine(std::string& line)
+{
+    const std::string::size_type newlinePos = _buffer.find('\n');
+    if (newlinePos == std::string::npos)
+        return false;
+
+    // A lone "\n" is accepted too (like nginx), so "\r" is optional.
+    std::string::size_type lineLength = newlinePos;
+    if (lineLength > 0 && _buffer[lineLength - 1] == '\r')
+        --lineLength;
+
+    line = _buffer.substr(0, lineLength);
+    _buffer.erase(0, newlinePos + 1);
+    return true;
+}
+
 RequestParser::Status RequestParser::parse()
 {
     // TODO(phase 2, http): state machine over _buffer:
