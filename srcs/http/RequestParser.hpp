@@ -57,6 +57,11 @@ private:
     // Returns false for a broken escape ("%", "%2", "%zz") and for "%00".
     static bool percentDecode(const std::string& encoded, std::string& decoded);
 
+    // Resolves "." and ".." segments and drops empty ones ("//"): "/a/./b/../c/" -> "/a/c/".
+    // Returns false when ".." would climb above the root (path traversal). Run it after
+    // percentDecode(), so that an encoded "%2e%2e" is caught too.
+    static bool normalizePath(const std::string& path, std::string& result);
+
     std::string _buffer;       // received bytes that are not parsed yet
     HttpRequest _request;
     size_t      _bodyLimit;

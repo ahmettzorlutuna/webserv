@@ -1,5 +1,9 @@
 #include "http/RequestParser.hpp"
 
+#include <vector>
+
+#include "utils/StringUtils.hpp"
+
 const int STATUS_BAD_REQUEST = 400;
 const int STATUS_NOT_IMPLEMENTED = 501;
 const int STATUS_VERSION_NOT_SUPPORTED = 505;
@@ -134,6 +138,33 @@ bool RequestParser::percentDecode(const std::string& encoded, std::string& decod
         decoded += static_cast<char>(high * 16 + low);
         i += 2;
     }
+    return true;
+}
+
+bool RequestParser::normalizePath(const std::string& path, std::string& result)
+{
+    const std::vector<std::string> parts = StringUtils::split(path, '/');
+    std::vector<std::string> stack;
+
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        if (parts[i] == ".")
+            continue;
+        if (parts[i] != "..")
+        {
+            stack.push_back(parts[i]);
+            continue;
+        }
+        if (stack.empty())
+            return false;
+        stack.pop_back();
+    }
+    result.clear();
+    for (size_t i = 0; i < stack.size(); ++i)
+        result += "/" + stack[i];
+    // The root, and a directory request ("/a/"), end with a slash.
+    if (result.empty() || path[path.size() - 1] == '/')
+        result += "/";
     return true;
 }
 
