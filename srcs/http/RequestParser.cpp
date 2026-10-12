@@ -15,6 +15,18 @@ namespace
             && version[6] == '.'
             && version[7] >= '0' && version[7] <= '9';
     }
+
+    // Value 0-15 of a hex digit in either case, or -1 for any other character.
+    int hexValue(char c)
+    {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+        return -1;
+    }
 }
 
 RequestParser::RequestParser()
@@ -86,6 +98,43 @@ int RequestParser::validateRequestLine(const std::string& method, const std::str
     if (version != "HTTP/1.0" && version != "HTTP/1.1")
         return STATUS_VERSION_NOT_SUPPORTED;
     return 0;
+}
+
+void RequestParser::splitTarget(const std::string& target, std::string& path,
+                                std::string& query)
+{
+    const std::string::size_type questionPos = target.find('?');
+    if (questionPos == std::string::npos)
+    {
+        path = target;
+        query.clear();
+        return;
+    }
+    path = target.substr(0, questionPos);
+    query = target.substr(questionPos + 1);
+}
+
+bool RequestParser::percentDecode(const std::string& encoded, std::string& decoded)
+{
+    decoded.clear();
+    for (size_t i = 0; i < encoded.size(); ++i)
+    {
+        if (encoded[i] != '%')
+        {
+            decoded += encoded[i];
+            continue;
+        }
+        // "%" must be followed by two more characters, both hex digits.
+        if (i + 2 >= encoded.size())
+            return false;
+        const int high = hexValue(encoded[i + 1]);
+        const int low = hexValue(encoded[i + 2]);
+        if (high < 0 || low < 0 || (high == 0 && low == 0))
+            return false;
+        decoded += static_cast<char>(high * 16 + low);
+        i += 2;
+    }
+    return true;
 }
 
 RequestParser::Status RequestParser::parse()

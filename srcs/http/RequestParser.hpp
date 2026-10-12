@@ -47,6 +47,16 @@ private:
     static int validateRequestLine(const std::string& method, const std::string& target,
                                    const std::string& version);
 
+    // Splits "/a%20b?x=1" at the first '?' into path "/a%20b" and query "x=1".
+    // Must run before percentDecode(): a "%3F" in the path is a file name character,
+    // not the start of the query. Without a '?' the query is empty.
+    static void splitTarget(const std::string& target, std::string& path,
+                            std::string& query);
+
+    // Turns "%20"-style escapes into the bytes they stand for ("/a%20b" -> "/a b").
+    // Returns false for a broken escape ("%", "%2", "%zz") and for "%00".
+    static bool percentDecode(const std::string& encoded, std::string& decoded);
+
     std::string _buffer;       // received bytes that are not parsed yet
     HttpRequest _request;
     size_t      _bodyLimit;
