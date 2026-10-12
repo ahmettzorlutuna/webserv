@@ -42,6 +42,11 @@ private:
     static bool splitRequestLine(const std::string& line, std::string& method,
                                  std::string& target, std::string& version);
 
+    // Checks the three parts of a request line. Returns 0 when they are valid, otherwise the
+    // HTTP status to answer with: 400 (malformed), 501 (unknown method), 505 (unknown version).
+    static int validateRequestLine(const std::string& method, const std::string& target,
+                                   const std::string& version);
+
     std::string _buffer;       // received bytes that are not parsed yet
     HttpRequest _request;
     size_t      _bodyLimit;

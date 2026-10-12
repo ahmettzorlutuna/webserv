@@ -1,5 +1,22 @@
 #include "http/RequestParser.hpp"
 
+const int STATUS_BAD_REQUEST = 400;
+const int STATUS_NOT_IMPLEMENTED = 501;
+const int STATUS_VERSION_NOT_SUPPORTED = 505;
+
+namespace
+{
+    // The shape "HTTP/<digit>.<digit>"; says nothing about which versions we support.
+    bool hasHttpVersionFormat(const std::string& version)
+    {
+        return version.size() == 8
+            && version.compare(0, 5, "HTTP/") == 0
+            && version[5] >= '0' && version[5] <= '9'
+            && version[6] == '.'
+            && version[7] >= '0' && version[7] <= '9';
+    }
+}
+
 RequestParser::RequestParser()
     : _buffer(), _request(), _bodyLimit(0), _errorStatus(0)
 {
@@ -47,6 +64,28 @@ bool RequestParser::splitRequestLine(const std::string& line, std::string& metho
     // An empty part means two spaces in a row; a space inside the version means a 4th part.
     return !method.empty() && !target.empty() && !version.empty()
         && version.find(' ') == std::string::npos;
+}
+
+int RequestParser::validateRequestLine(const std::string& method, const std::string& target,
+                                       const std::string& version)
+{
+    // Method names are case-sensitive: "get" is malformed, "PATCH" is only unknown to us.
+    for (size_t i = 0; i < method.size(); ++i)
+    {
+        if (method[i] < 'A' || method[i] > 'Z')
+            return STATUS_BAD_REQUEST;
+    }
+    if (method != "GET" && method != "HEAD" && method != "POST" && method != "DELETE")
+        return STATUS_NOT_IMPLEMENTED;
+
+    if (target.empty() || target[0] != '/')
+        return STATUS_BAD_REQUEST;
+
+    if (!hasHttpVersionFormat(version))
+        return STATUS_BAD_REQUEST;
+    if (version != "HTTP/1.0" && version != "HTTP/1.1")
+        return STATUS_VERSION_NOT_SUPPORTED;
+    return 0;
 }
 
 RequestParser::Status RequestParser::parse()
