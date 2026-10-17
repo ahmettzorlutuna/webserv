@@ -59,6 +59,11 @@ private:
     // the headers, so that parse() can report HEADERS_DONE before any body byte is read.
     bool parseHeaders();
 
+    // The BODY state: first refuses a body that is announced bigger than the limit set by
+    // setBodyLimit() (413), then moves Content-Length bytes from _buffer into the request.
+    // Returns true once the whole body is there, false while it waits for more bytes.
+    bool parseBody();
+
     // Splits "Host:  a.com " into name "Host" and value "a.com" (spaces around the value are
     // trimmed). Returns false for a line that cannot be a header: it starts with a space or
     // tab, has no ':', or has an empty name or one with a space or tab in it ("Host : a").

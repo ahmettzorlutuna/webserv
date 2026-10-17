@@ -1,5 +1,6 @@
 #include "http/RequestParser.hpp"
 
+#include <algorithm>
 #include <vector>
 
 #include "utils/StringUtils.hpp"
@@ -10,6 +11,7 @@ const int STATUS_VERSION_NOT_SUPPORTED = 505;
 const int STATUS_URI_TOO_LONG = 414;
 const int STATUS_LENGTH_REQUIRED = 411;
 const int STATUS_HEADER_TOO_LARGE = 431;
+const int STATUS_PAYLOAD_TOO_LARGE = 413;
 
 const size_t MAX_REQUEST_LINE_BYTES = 8192;
 const size_t MAX_HEADER_BYTES = 32768;
@@ -300,6 +302,24 @@ bool RequestParser::parseHeaders()
     return storeHeader(name, value);
 }
 
+bool RequestParser::parseBody()
+{
+    // Decided from the header alone, before a single body byte is stored.
+    if (_bodyLimit != 0 && _contentLength > _bodyLimit)
+        return fail(STATUS_PAYLOAD_TOO_LARGE);
+
+    const size_t missing = _contentLength - _request.getBody().size();
+    const size_t available = std::min(missing, _buffer.size());
+
+    // Only the missing bytes: whatever follows is the start of the next request.
+    _request.appendBody(_buffer.data(), available);
+    _buffer.erase(0, available);
+    if (_request.getBody().size() < _contentLength)
+        return false;
+    _state = COMPLETE;
+    return true;
+}
+
 bool RequestParser::parseRequestLine()
 {
     std::string line;
@@ -334,8 +354,10 @@ RequestParser::Status RequestParser::parse()
             progressed = parseRequestLine();
         else if (_state == HEADERS)
             progressed = parseHeaders();
+        else if (_state == BODY)
+            progressed = parseBody();
         else
-            progressed = false;     // TODO(phase 2, http): body and chunked states.
+            progressed = false;     // TODO(phase 2, http): the chunked states.
     }
     if (_state == ERROR)
         return FAILED;

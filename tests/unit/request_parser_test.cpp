@@ -42,9 +42,10 @@ static void report(const std::string& what, const std::string& input, bool bytew
 
 // Feeds the input like Client does. When parse() reports HEADERS_DONE, the caller would
 // route the request and set the body limit; then it calls parse() again. `headersDone`
-// counts how many times HEADERS_DONE came.
+// counts how many times HEADERS_DONE came; `bodyLimit` (0 = none) is set at that moment.
 static RequestParser::Status feed(RequestParser& parser, const std::string& input,
-                                  bool bytewise, int* headersDone = NULL)
+                                  bool bytewise, int* headersDone = NULL,
+                                  size_t bodyLimit = 0)
 {
     RequestParser::Status status = RequestParser::NEED_MORE;
     const size_t step = bytewise ? 1 : input.size();
@@ -57,6 +58,7 @@ static RequestParser::Status feed(RequestParser& parser, const std::string& inpu
         {
             if (headersDone)
                 ++*headersDone;
+            parser.setBodyLimit(bodyLimit);
             status = parser.parse();
         }
     }
@@ -91,13 +93,13 @@ static void expectRequestLine(const std::string& input, const std::string& metho
     }
 }
 
-static void expectRejected(const std::string& input, int errorStatus)
+static void expectRejected(const std::string& input, int errorStatus, size_t bodyLimit = 0)
 {
     for (int mode = 0; mode < 2; ++mode)
     {
         const bool bytewise = (mode == 1);
         RequestParser parser;
-        const RequestParser::Status status = feed(parser, input, bytewise);
+        const RequestParser::Status status = feed(parser, input, bytewise, NULL, bodyLimit);
 
         if (status != RequestParser::FAILED)
             report("expected FAILED", input, bytewise);
@@ -138,17 +140,18 @@ static void expectIncomplete(const std::string& input)
     }
 }
 
-// A complete request without a body: HEADERS_DONE comes exactly once, then DONE.
-// `name` and `value` are one header the request must hold (pass "" as name to skip).
+// A complete request: HEADERS_DONE comes exactly once, then DONE. `name` and `value` are
+// one header the request must hold (pass "" as name to skip); `body` is the body it must hold.
 static void expectDone(const std::string& input, const std::string& name,
-                       const std::string& value)
+                       const std::string& value, const std::string& body = "",
+                       size_t bodyLimit = 0)
 {
     for (int mode = 0; mode < 2; ++mode)
     {
         const bool bytewise = (mode == 1);
         RequestParser parser;
         int headersDone = 0;
-        const RequestParser::Status status = feed(parser, input, bytewise, &headersDone);
+        const RequestParser::Status status = feed(parser, input, bytewise, &headersDone, bodyLimit);
         const std::string actual = parser.getRequest().getHeader(name);
 
         if (status != RequestParser::DONE || parser.getErrorStatus() != 0)
@@ -158,6 +161,8 @@ static void expectDone(const std::string& input, const std::string& name,
                    input, bytewise);
         if (!name.empty() && actual != value)
             report("header " + name + " is '" + actual + "'", input, bytewise);
+        if (parser.getRequest().getBody() != body)
+            report("body is '" + printable(parser.getRequest().getBody()) + "'", input, bytewise);
     }
 }
 
@@ -288,6 +293,54 @@ static void testHeaderLimits()
     expectIncomplete(prefix + std::string(30000, 'a'));
 }
 
+static void testContentLengthBody()
+{
+    const std::string head = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: ";
+
+    expectDone(head + "5\r\n\r\nhello", "", "", "hello");
+    expectDone("GET /x HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc", "", "", "abc");
+    // The body is binary: a '\0' byte must not cut it short.
+    expectDone(head + "3\r\n\r\n" + std::string("a\0b", 3), "", "", std::string("a\0b", 3));
+    // The body may look like HTTP; it is still only the body.
+    expectDone(head + "18\r\n\r\nGET / HTTP/1.1\r\n\r\n", "", "", "GET / HTTP/1.1\r\n\r\n");
+    expectIncomplete(head + "5\r\n\r\nhel");
+    expectIncomplete(head + "5\r\n\r\n");
+}
+
+static void testBodyLimit()
+{
+    const std::string head = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: ";
+
+    expectDone(head + "5\r\n\r\nhello", "", "", "hello", 5);          // exactly at the limit
+    expectDone(head + "5\r\n\r\nhello", "", "", "hello", 1000);
+    expectDone(head + "5\r\n\r\nhello", "", "", "hello", 0);          // 0 = no limit
+    expectRejected(head + "5\r\n\r\nhello", 413, 4);
+    // The announced length alone is enough: no body byte has to arrive first.
+    expectRejected(head + "5\r\n\r\n", 413, 4);
+    expectRejected(head + "50000000\r\n\r\n", 413, 1048576);
+}
+
+// Two requests in one recv(): the bytes after the first body belong to the next request.
+static void testPipelining()
+{
+    const std::string both = "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi"
+                             "GET /b HTTP/1.1\r\nHost: x\r\n\r\n";
+    RequestParser parser;
+
+    parser.append(both.data(), both.size());
+    CHECK(parser.parse() == RequestParser::HEADERS_DONE);
+    CHECK(parser.parse() == RequestParser::DONE);
+    CHECK(parser.getRequest().getPath() == "/a");
+    CHECK(parser.getRequest().getBody() == "hi");
+
+    parser.reset();
+    CHECK(parser.parse() == RequestParser::HEADERS_DONE);
+    CHECK(parser.parse() == RequestParser::DONE);
+    CHECK(parser.getRequest().getMethod() == "GET");
+    CHECK(parser.getRequest().getPath() == "/b");
+    CHECK(parser.getRequest().getBody().empty());
+}
+
 static void testPartialInput()
 {
     expectNeedMore("");
@@ -337,6 +390,9 @@ int main()
     testBadHeaders();
     testBodyRules();
     testHeaderLimits();
+    testContentLengthBody();
+    testBodyLimit();
+    testPipelining();
     testRequestLineLimits();
     testPartialInput();
     testFailureIsSticky();
