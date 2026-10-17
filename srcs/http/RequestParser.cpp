@@ -205,6 +205,21 @@ bool RequestParser::applyRequestLine(const std::string& line)
     return true;
 }
 
+bool RequestParser::splitHeaderLine(const std::string& line, std::string& name,
+                                    std::string& value)
+{
+    if (line.empty() || line[0] == ' ' || line[0] == '\t')
+        return false;
+    // Split at the first ':' only; the value may contain more (a port, a date).
+    const std::string::size_type colonPos = line.find(':');
+    if (colonPos == std::string::npos)
+        return false;
+
+    name = line.substr(0, colonPos);
+    value = StringUtils::trim(line.substr(colonPos + 1));
+    return !name.empty() && name.find_first_of(" \t") == std::string::npos;
+}
+
 bool RequestParser::parseRequestLine()
 {
     std::string line;

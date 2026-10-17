@@ -51,6 +51,12 @@ private:
     // Validates a complete request line and stores its parts in _request.
     bool applyRequestLine(const std::string& line);
 
+    // Splits "Host:  a.com " into name "Host" and value "a.com" (spaces around the value are
+    // trimmed). Returns false for a line that cannot be a header: it starts with a space or
+    // tab, has no ':', or has an empty name or one with a space or tab in it ("Host : a").
+    static bool splitHeaderLine(const std::string& line, std::string& name,
+                                std::string& value);
+
     // Moves the first complete line out of _buffer, without its "\r\n" or "\n".
     // Returns false and leaves _buffer untouched while no "\n" has arrived yet.
     bool extractLine(std::string& line);
