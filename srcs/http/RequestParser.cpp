@@ -27,18 +27,6 @@ namespace
             && version[6] == '.'
             && version[7] >= '0' && version[7] <= '9';
     }
-
-    // Value 0-15 of a hex digit in either case, or -1 for any other character.
-    int hexValue(char c)
-    {
-        if (c >= '0' && c <= '9')
-            return c - '0';
-        if (c >= 'a' && c <= 'f')
-            return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F')
-            return c - 'A' + 10;
-        return -1;
-    }
 }
 
 RequestParser::RequestParser()
@@ -140,8 +128,8 @@ bool RequestParser::percentDecode(const std::string& encoded, std::string& decod
         // "%" must be followed by two more characters, both hex digits.
         if (i + 2 >= encoded.size())
             return false;
-        const int high = hexValue(encoded[i + 1]);
-        const int low = hexValue(encoded[i + 2]);
+        const int high = StringUtils::hexDigitValue(encoded[i + 1]);
+        const int low = StringUtils::hexDigitValue(encoded[i + 2]);
         if (high < 0 || low < 0 || (high == 0 && low == 0))
             return false;
         decoded += static_cast<char>(high * 16 + low);

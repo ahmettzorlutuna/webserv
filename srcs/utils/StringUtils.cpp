@@ -55,6 +55,36 @@ namespace StringUtils
         return true;
     }
 
+    int hexDigitValue(char c)
+    {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+        return -1;
+    }
+
+    bool parseHex(const std::string& str, size_t& result)
+    {
+        if (str.empty())
+            return false;
+        const size_t max = std::numeric_limits<size_t>::max();
+        size_t value = 0;
+        for (size_t i = 0; i < str.size(); ++i)
+        {
+            const int digit = hexDigitValue(str[i]);
+            if (digit < 0)
+                return false;
+            if (value > (max - static_cast<size_t>(digit)) / 16)
+                return false;
+            value = value * 16 + static_cast<size_t>(digit);
+        }
+        result = value;
+        return true;
+    }
+
     bool parseSize(const std::string& str, size_t& result)
     {
         if (str.empty())
