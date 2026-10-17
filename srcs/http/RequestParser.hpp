@@ -57,6 +57,11 @@ private:
     static bool splitHeaderLine(const std::string& line, std::string& name,
                                 std::string& value);
 
+    // Adds one header to _request. A repeated header is joined with ", " ("Accept: a" and
+    // "Accept: b" become "a, b"), except Host and Content-Length, which may appear only once:
+    // two of them would make the target or the body length ambiguous (answers 400).
+    bool storeHeader(const std::string& name, const std::string& value);
+
     // Moves the first complete line out of _buffer, without its "\r\n" or "\n".
     // Returns false and leaves _buffer untouched while no "\n" has arrived yet.
     bool extractLine(std::string& line);

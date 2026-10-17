@@ -218,6 +218,24 @@ bool RequestParser::splitHeaderLine(const std::string& line, std::string& name,
     name = line.substr(0, colonPos);
     value = StringUtils::trim(line.substr(colonPos + 1));
     return !name.empty() && name.find_first_of(" \t") == std::string::npos;
+
+}
+
+// Adds one header to _request. A repeated header is joined with ", " ("Accept: a" and
+// "Accept: b" become "a, b"), except Host and Content-Length, which may appear only once: two of them would make the target or the body length ambiguous (answers 400).
+bool RequestParser::storeHeader(const std::string& name, const std::string& value)
+{
+    if (!_request.hasHeader(name))
+    {
+        _request.setHeader(name, value);
+        return true;
+    }
+    const std::string lowerName = StringUtils::toLower(name);
+    if (lowerName == "host" || lowerName == "content-length")
+        return fail(STATUS_BAD_REQUEST);
+    // setHeader() would replace the first value, so join the two ourselves.
+    _request.setHeader(name, _request.getHeader(name) + ", " + value);
+    return true;
 }
 
 bool RequestParser::parseRequestLine()
