@@ -54,6 +54,11 @@ private:
     // Validates a complete request line and stores its parts in _request.
     bool applyRequestLine(const std::string& line);
 
+    // The HEADERS state: reads one header line and stores it. The empty line that ends the
+    // headers makes it call validateHeaders(). It always stops (returns false) at the end of
+    // the headers, so that parse() can report HEADERS_DONE before any body byte is read.
+    bool parseHeaders();
+
     // Splits "Host:  a.com " into name "Host" and value "a.com" (spaces around the value are
     // trimmed). Returns false for a line that cannot be a header: it starts with a space or
     // tab, has no ':', or has an empty name or one with a space or tab in it ("Host : a").
@@ -104,6 +109,9 @@ private:
     int         _errorStatus;
     State       _state;
     size_t      _contentLength;   // body size announced by Content-Length
+    size_t      _headerBytes;     // bytes of header lines read so far (for the 431 limit)
+    bool        _headersComplete; // the empty line after the headers was read and accepted
+    bool        _headersReported; // parse() already returned HEADERS_DONE for this request
 };
 
 #endif

@@ -40,19 +40,25 @@ static void report(const std::string& what, const std::string& input, bool bytew
     ++g_failures;
 }
 
-static RequestParser::Status feed(RequestParser& parser, const std::string& input, bool bytewise)
+// Feeds the input like Client does. When parse() reports HEADERS_DONE, the caller would
+// route the request and set the body limit; then it calls parse() again. `headersDone`
+// counts how many times HEADERS_DONE came.
+static RequestParser::Status feed(RequestParser& parser, const std::string& input,
+                                  bool bytewise, int* headersDone = NULL)
 {
     RequestParser::Status status = RequestParser::NEED_MORE;
+    const size_t step = bytewise ? 1 : input.size();
 
-    if (!bytewise)
+    for (size_t pos = 0; pos < input.size(); pos += step)
     {
-        parser.append(input.data(), input.size());
-        return parser.parse();
-    }
-    for (size_t i = 0; i < input.size(); ++i)
-    {
-        parser.append(&input[i], 1);
+        parser.append(&input[pos], step);
         status = parser.parse();
+        if (status == RequestParser::HEADERS_DONE)
+        {
+            if (headersDone)
+                ++*headersDone;
+            status = parser.parse();
+        }
     }
     return status;
 }
@@ -115,6 +121,43 @@ static void expectNeedMore(const std::string& input)
             report("expected NEED_MORE without an error", input, bytewise);
         if (!parser.getRequest().getMethod().empty())
             report("request must still be empty", input, bytewise);
+    }
+}
+
+// Not enough bytes yet for the whole request, but nothing wrong so far.
+static void expectIncomplete(const std::string& input)
+{
+    for (int mode = 0; mode < 2; ++mode)
+    {
+        const bool bytewise = (mode == 1);
+        RequestParser parser;
+        const RequestParser::Status status = feed(parser, input, bytewise);
+
+        if (status != RequestParser::NEED_MORE || parser.getErrorStatus() != 0)
+            report("expected NEED_MORE without an error", input, bytewise);
+    }
+}
+
+// A complete request without a body: HEADERS_DONE comes exactly once, then DONE.
+// `name` and `value` are one header the request must hold (pass "" as name to skip).
+static void expectDone(const std::string& input, const std::string& name,
+                       const std::string& value)
+{
+    for (int mode = 0; mode < 2; ++mode)
+    {
+        const bool bytewise = (mode == 1);
+        RequestParser parser;
+        int headersDone = 0;
+        const RequestParser::Status status = feed(parser, input, bytewise, &headersDone);
+        const std::string actual = parser.getRequest().getHeader(name);
+
+        if (status != RequestParser::DONE || parser.getErrorStatus() != 0)
+            report("expected DONE without an error", input, bytewise);
+        if (headersDone != 1)
+            report("HEADERS_DONE came " + StringUtils::toString(headersDone) + " times",
+                   input, bytewise);
+        if (!name.empty() && actual != value)
+            report("header " + name + " is '" + actual + "'", input, bytewise);
     }
 }
 
@@ -189,6 +232,62 @@ static void testRequestLineLimits()
     expectNeedMore("GET /" + std::string(8000, 'a'));
 }
 
+static void testHeaders()
+{
+    expectDone("GET / HTTP/1.1\r\nHost: a\r\n\r\n", "Host", "a");
+    expectDone("GET / HTTP/1.1\r\nHost:   a.com:8080  \r\nUser-Agent: curl\r\n\r\n",
+               "Host", "a.com:8080");
+    expectDone("GET / HTTP/1.1\r\nHost: a\r\nAccept: x\r\nACCEPT: y\r\n\r\n", "accept", "x, y");
+    expectDone("GET / HTTP/1.1\nHost: a\n\n", "host", "a");        // lone "\n" line ends
+    expectDone("GET / HTTP/1.0\r\n\r\n", "", "");                  // 1.0 needs no Host
+    expectDone("DELETE /x HTTP/1.1\r\nHost: a\r\n\r\n", "", "");
+    expectDone("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n", "content-length", "0");
+
+    expectIncomplete("GET / HTTP/1.1\r\nHos");
+    expectIncomplete("GET / HTTP/1.1\r\nHost: a\r\n");
+    expectIncomplete("GET / HTTP/1.1\r\nHost: a\r\n\r");
+}
+
+static void testBadHeaders()
+{
+    expectRejected("GET / HTTP/1.1\r\n\r\n", 400);                              // no Host
+    expectRejected("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", 400);
+    expectRejected("GET / HTTP/1.1\r\nhost: a\r\nHOST: a\r\n\r\n", 400);        // letter case
+    expectRejected("GET / HTTP/1.1\r\nHost: a\r\nBadHeader\r\n\r\n", 400);      // no colon
+    expectRejected("GET / HTTP/1.1\r\nHost: a\r\n Folded: x\r\n\r\n", 400);     // starts with space
+    expectRejected("GET / HTTP/1.1\r\nHost: a\r\nHo st: x\r\n\r\n", 400);
+    expectRejected("GET / HTTP/1.1\r\nHost: a\r\nHost : x\r\n\r\n", 400);       // space before ':'
+    expectRejected("GET / HTTP/1.1\r\nHost: a\r\n: x\r\n\r\n", 400);            // empty name
+}
+
+static void testBodyRules()
+{
+    expectRejected("POST /x HTTP/1.1\r\nHost: a\r\n\r\n", 411);
+    expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n", 400);
+    expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n", 400);
+    expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n"
+                   "Transfer-Encoding: chunked\r\n\r\n", 400);
+    expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n"
+                   "Transfer-Encoding: gzip\r\n\r\n", 400);                     // both: 400, not 501
+    expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n", 501);
+
+    // The headers are fine; now the parser waits for a body that has not come yet.
+    expectIncomplete("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n");
+    expectIncomplete("POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n");
+}
+
+static void testHeaderLimits()
+{
+    // The header block counts every header line and the final blank line:
+    // "Host: a\r\n" (9) + "X: " + n + "\r\n" + "\r\n" (2) = n + 16 bytes; the limit is 32768.
+    const std::string prefix = "GET / HTTP/1.1\r\nHost: a\r\nX: ";
+
+    expectDone(prefix + std::string(32752, 'a') + "\r\n\r\n", "", "");
+    expectRejected(prefix + std::string(32753, 'a') + "\r\n\r\n", 431);
+    expectRejected(prefix + std::string(40000, 'a'), 431);        // no line end in sight
+    expectIncomplete(prefix + std::string(30000, 'a'));
+}
+
 static void testPartialInput()
 {
     expectNeedMore("");
@@ -234,6 +333,10 @@ int main()
     testBrokenRequestLines();
     testBrokenTargets();
     testPathCleaning();
+    testHeaders();
+    testBadHeaders();
+    testBodyRules();
+    testHeaderLimits();
     testRequestLineLimits();
     testPartialInput();
     testFailureIsSticky();

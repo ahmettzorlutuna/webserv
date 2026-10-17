@@ -9,8 +9,10 @@ const int STATUS_NOT_IMPLEMENTED = 501;
 const int STATUS_VERSION_NOT_SUPPORTED = 505;
 const int STATUS_URI_TOO_LONG = 414;
 const int STATUS_LENGTH_REQUIRED = 411;
+const int STATUS_HEADER_TOO_LARGE = 431;
 
 const size_t MAX_REQUEST_LINE_BYTES = 8192;
+const size_t MAX_HEADER_BYTES = 32768;
 
 namespace
 {
@@ -39,7 +41,7 @@ namespace
 
 RequestParser::RequestParser()
     : _buffer(), _request(), _bodyLimit(0), _errorStatus(0), _state(REQUEST_LINE),
-      _contentLength(0)
+      _contentLength(0), _headerBytes(0), _headersComplete(false), _headersReported(false)
 {
 }
 
@@ -271,6 +273,33 @@ bool RequestParser::validateHeaders()
     return true;
 }
 
+bool RequestParser::parseHeaders()
+{
+    std::string line;
+    std::string name;
+    std::string value;
+    const size_t bufferedBefore = _buffer.size();
+
+    if (!extractLine(line))
+    {
+        // Wait for the rest of the line, but not for an endless one.
+        if (_headerBytes + _buffer.size() > MAX_HEADER_BYTES)
+            return fail(STATUS_HEADER_TOO_LARGE);
+        return false;
+    }
+    _headerBytes += bufferedBefore - _buffer.size();
+    if (_headerBytes > MAX_HEADER_BYTES)
+        return fail(STATUS_HEADER_TOO_LARGE);
+    if (line.empty())
+    {
+        _headersComplete = validateHeaders();
+        return false;
+    }
+    if (!splitHeaderLine(line, name, value))
+        return fail(STATUS_BAD_REQUEST);
+    return storeHeader(name, value);
+}
+
 bool RequestParser::parseRequestLine()
 {
     std::string line;
@@ -303,11 +332,22 @@ RequestParser::Status RequestParser::parse()
     {
         if (_state == REQUEST_LINE)
             progressed = parseRequestLine();
+        else if (_state == HEADERS)
+            progressed = parseHeaders();
         else
-            progressed = false;     // TODO(phase 2, http): headers, body and chunked states.
+            progressed = false;     // TODO(phase 2, http): body and chunked states.
     }
     if (_state == ERROR)
         return FAILED;
+    // The headers are complete: stop once, so that the caller can route the request and
+    // call setBodyLimit() before any body byte is read.
+    if (_headersComplete && !_headersReported)
+    {
+        _headersReported = true;
+        return HEADERS_DONE;
+    }
+    if (_state == COMPLETE)
+        return DONE;
     return NEED_MORE;
 }
 
@@ -334,4 +374,7 @@ void RequestParser::reset()
     _errorStatus = 0;
     _state = REQUEST_LINE;
     _contentLength = 0;
+    _headerBytes = 0;
+    _headersComplete = false;
+    _headersReported = false;
 }
