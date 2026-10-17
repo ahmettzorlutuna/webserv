@@ -33,6 +33,24 @@ private:
     RequestParser(const RequestParser& other);            // one per connection: not copyable
     RequestParser& operator=(const RequestParser& other);
 
+    // Where the parser is in the request; parse() carries on from here.
+    enum State
+    {
+        REQUEST_LINE,   // waiting for the first line of the request
+        HEADERS,        // the request line is done, the header lines come next
+        ERROR           // invalid request: parse() keeps returning FAILED
+    };
+
+    // Remembers the HTTP status to answer with and stops parsing. Always returns false.
+    bool fail(int status);
+
+    // The REQUEST_LINE state. Returns true when it made progress (parse() should go on),
+    // false when it needs more bytes or the request is invalid.
+    bool parseRequestLine();
+
+    // Validates a complete request line and stores its parts in _request.
+    bool applyRequestLine(const std::string& line);
+
     // Moves the first complete line out of _buffer, without its "\r\n" or "\n".
     // Returns false and leaves _buffer untouched while no "\n" has arrived yet.
     bool extractLine(std::string& line);
@@ -66,6 +84,7 @@ private:
     HttpRequest _request;
     size_t      _bodyLimit;
     int         _errorStatus;
+    State       _state;
 };
 
 #endif

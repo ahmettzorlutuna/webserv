@@ -7,6 +7,9 @@
 const int STATUS_BAD_REQUEST = 400;
 const int STATUS_NOT_IMPLEMENTED = 501;
 const int STATUS_VERSION_NOT_SUPPORTED = 505;
+const int STATUS_URI_TOO_LONG = 414;
+
+const size_t MAX_REQUEST_LINE_BYTES = 8192;
 
 namespace
 {
@@ -34,7 +37,7 @@ namespace
 }
 
 RequestParser::RequestParser()
-    : _buffer(), _request(), _bodyLimit(0), _errorStatus(0)
+    : _buffer(), _request(), _bodyLimit(0), _errorStatus(0), _state(REQUEST_LINE)
 {
 }
 
@@ -168,12 +171,77 @@ bool RequestParser::normalizePath(const std::string& path, std::string& result)
     return true;
 }
 
+bool RequestParser::fail(int status)
+{
+    _errorStatus = status;
+    _state = ERROR;
+    return false;
+}
+
+bool RequestParser::applyRequestLine(const std::string& line)
+{
+    std::string method;
+    std::string target;
+    std::string version;
+    std::string rawPath;
+    std::string query;
+    std::string decodedPath;
+    std::string path;
+
+    if (!splitRequestLine(line, method, target, version))
+        return fail(STATUS_BAD_REQUEST);
+    const int status = validateRequestLine(method, target, version);
+    if (status != 0)
+        return fail(status);
+    // Split first, decode second: an encoded "%3F" must not start the query.
+    splitTarget(target, rawPath, query);
+    if (!percentDecode(rawPath, decodedPath) || !normalizePath(decodedPath, path))
+        return fail(STATUS_BAD_REQUEST);
+    _request.setMethod(method);
+    _request.setUri(target);
+    _request.setPath(path);
+    _request.setQuery(query);
+    _request.setVersion(version);
+    return true;
+}
+
+bool RequestParser::parseRequestLine()
+{
+    std::string line;
+
+    if (!extractLine(line))
+    {
+        // No line end yet: wait for more bytes, but not for an endless line. One extra
+        // byte is allowed because the "\r" of a maximum-size line may arrive before its "\n".
+        if (_buffer.size() > MAX_REQUEST_LINE_BYTES + 1)
+            return fail(STATUS_URI_TOO_LONG);
+        return false;
+    }
+    if (line.size() > MAX_REQUEST_LINE_BYTES)
+        return fail(STATUS_URI_TOO_LONG);
+    // Blank lines before the request line are ignored (RFC 9112, section 2.2).
+    if (line.empty())
+        return true;
+    if (!applyRequestLine(line))
+        return false;
+    _state = HEADERS;
+    return true;
+}
+
 RequestParser::Status RequestParser::parse()
 {
-    // TODO(phase 2, http): state machine over _buffer:
-    //   request line -> headers (return HEADERS_DONE once) -> body -> DONE.
-    //   Body: Content-Length or chunked (un-chunk it), at most _bodyLimit bytes (413).
-    //   Limits: request line 8 KB (414), header block 32 KB (431).
+    bool progressed = true;
+
+    // One recv() may bring several lines: keep going while a step made progress.
+    while (progressed && _state != ERROR)
+    {
+        if (_state == REQUEST_LINE)
+            progressed = parseRequestLine();
+        else
+            progressed = false;     // TODO(phase 2, http): headers, body and chunked states.
+    }
+    if (_state == ERROR)
+        return FAILED;
     return NEED_MORE;
 }
 
@@ -198,4 +266,5 @@ void RequestParser::reset()
     _request = HttpRequest();
     _bodyLimit = 0;
     _errorStatus = 0;
+    _state = REQUEST_LINE;
 }
