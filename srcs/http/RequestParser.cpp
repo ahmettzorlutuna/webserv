@@ -8,6 +8,7 @@ const int STATUS_BAD_REQUEST = 400;
 const int STATUS_NOT_IMPLEMENTED = 501;
 const int STATUS_VERSION_NOT_SUPPORTED = 505;
 const int STATUS_URI_TOO_LONG = 414;
+const int STATUS_LENGTH_REQUIRED = 411;
 
 const size_t MAX_REQUEST_LINE_BYTES = 8192;
 
@@ -37,7 +38,8 @@ namespace
 }
 
 RequestParser::RequestParser()
-    : _buffer(), _request(), _bodyLimit(0), _errorStatus(0), _state(REQUEST_LINE)
+    : _buffer(), _request(), _bodyLimit(0), _errorStatus(0), _state(REQUEST_LINE),
+      _contentLength(0)
 {
 }
 
@@ -238,6 +240,37 @@ bool RequestParser::storeHeader(const std::string& name, const std::string& valu
     return true;
 }
 
+bool RequestParser::validateHeaders()
+{
+    if (_request.getVersion() == "HTTP/1.1" && !_request.hasHeader("Host"))
+        return fail(STATUS_BAD_REQUEST);
+
+    const bool hasLength = _request.hasHeader("Content-Length");
+    const bool hasEncoding = _request.hasHeader("Transfer-Encoding");
+
+    // Two ways to say where the body ends: using both is ambiguous.
+    if (hasLength && hasEncoding)
+        return fail(STATUS_BAD_REQUEST);
+    if (hasEncoding)
+    {
+        if (StringUtils::toLower(_request.getHeader("Transfer-Encoding")) != "chunked")
+            return fail(STATUS_NOT_IMPLEMENTED);
+        _state = CHUNK_SIZE;
+        return true;
+    }
+    if (hasLength)
+    {
+        if (!StringUtils::parseNumber(_request.getHeader("Content-Length"), _contentLength))
+            return fail(STATUS_BAD_REQUEST);
+        _state = (_contentLength == 0) ? COMPLETE : BODY;
+        return true;
+    }
+    if (_request.getMethod() == "POST")
+        return fail(STATUS_LENGTH_REQUIRED);
+    _state = COMPLETE;
+    return true;
+}
+
 bool RequestParser::parseRequestLine()
 {
     std::string line;
@@ -300,4 +333,5 @@ void RequestParser::reset()
     _bodyLimit = 0;
     _errorStatus = 0;
     _state = REQUEST_LINE;
+    _contentLength = 0;
 }

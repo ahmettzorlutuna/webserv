@@ -38,6 +38,9 @@ private:
     {
         REQUEST_LINE,   // waiting for the first line of the request
         HEADERS,        // the request line is done, the header lines come next
+        BODY,           // the body has a Content-Length: read that many bytes
+        CHUNK_SIZE,     // the body is chunked: next comes a chunk size line
+        COMPLETE,       // the whole request has been parsed
         ERROR           // invalid request: parse() keeps returning FAILED
     };
 
@@ -61,6 +64,10 @@ private:
     // "Accept: b" become "a, b"), except Host and Content-Length, which may appear only once:
     // two of them would make the target or the body length ambiguous (answers 400).
     bool storeHeader(const std::string& name, const std::string& value);
+
+    // Called once all headers are stored. Checks them as a whole (Host, the two ways to
+    // give the body length) and sets the next state: BODY, CHUNK_SIZE or COMPLETE.
+    bool validateHeaders();
 
     // Moves the first complete line out of _buffer, without its "\r\n" or "\n".
     // Returns false and leaves _buffer untouched while no "\n" has arrived yet.
@@ -96,6 +103,7 @@ private:
     size_t      _bodyLimit;
     int         _errorStatus;
     State       _state;
+    size_t      _contentLength;   // body size announced by Content-Length
 };
 
 #endif
