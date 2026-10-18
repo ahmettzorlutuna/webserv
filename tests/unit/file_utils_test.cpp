@@ -5,9 +5,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "check.hpp"
 #include "utils/FileUtils.hpp"
@@ -34,6 +36,15 @@ static void removeTestFiles()
     std::remove(inTestDir("empty.txt").c_str());
     std::remove(inTestDir("readonly.txt").c_str());
     std::remove(inTestDir("secret.txt").c_str());
+    std::remove(inTestDir("written.bin").c_str());
+    std::remove(inTestDir("overwrite.txt").c_str());
+    std::remove(inTestDir("created_empty.txt").c_str());
+    std::remove(inTestDir("listing/a.txt").c_str());
+    std::remove(inTestDir("listing/b.txt").c_str());
+    std::remove(inTestDir("listing/.hidden").c_str());
+    rmdir(inTestDir("listing/dir1").c_str());
+    rmdir(inTestDir("listing").c_str());
+    rmdir(inTestDir("emptydir").c_str());
     rmdir(inTestDir("sub").c_str());
     rmdir(TEST_DIR);
 }
@@ -143,6 +154,102 @@ static void testGetExtension()
     CHECK(FileUtils::getExtension("/a/B.PY") == ".PY");            // the case is kept
 }
 
+// Every byte value, including '\0', "\r\n" and bytes above 127, twice over.
+static std::string binarySample()
+{
+    std::string sample;
+
+    for (int round = 0; round < 2; ++round)
+    {
+        for (int byte = 0; byte < 256; ++byte)
+            sample += static_cast<char>(byte);
+    }
+    return sample;
+}
+
+static void testReadFile()
+{
+    std::string content = "stale";
+
+    CHECK(FileUtils::readFile(inTestDir("file.txt"), content));
+    CHECK(content == "hi");
+    CHECK(FileUtils::readFile(inTestDir("empty.txt"), content));    // an empty file is not an error
+    CHECK(content == "");
+
+    content = "untouched";
+    CHECK(!FileUtils::readFile(inTestDir("missing.txt"), content));
+    CHECK(!FileUtils::readFile(TEST_DIR, content));                 // a directory is not a file
+    CHECK(!FileUtils::readFile("", content));
+    CHECK(content == "untouched");                                  // failure leaves it alone
+
+    if (geteuid() != 0)
+        CHECK(!FileUtils::readFile(inTestDir("secret.txt"), content));
+}
+
+static void testWriteFile()
+{
+    const std::string path = inTestDir("overwrite.txt");
+    std::string content;
+
+    CHECK(FileUtils::writeFile(path, "a long first content"));
+    CHECK(FileUtils::writeFile(path, "short"));                     // replaces, does not append
+    CHECK(FileUtils::readFile(path, content) && content == "short");
+
+    CHECK(FileUtils::writeFile(inTestDir("created_empty.txt"), ""));
+    CHECK(FileUtils::isRegularFile(inTestDir("created_empty.txt")));
+
+    CHECK(!FileUtils::writeFile(inTestDir("missing_dir/file.txt"), "x"));
+    CHECK(!FileUtils::writeFile(TEST_DIR, "x"));                    // a directory cannot be written
+    if (geteuid() != 0)
+        CHECK(!FileUtils::writeFile(inTestDir("readonly.txt"), "x"));
+}
+
+static void testBinaryRoundTrip()
+{
+    const std::string path = inTestDir("written.bin");
+    const std::string sample = binarySample();
+    std::string big;
+    std::string content;
+
+    CHECK(FileUtils::writeFile(path, sample));
+    CHECK(FileUtils::readFile(path, content));
+    CHECK(content.size() == 512);
+    CHECK(content == sample);
+
+    for (int i = 0; i < 40000; ++i)                                 // about 1 MB
+        big += sample.substr(i % 256, 26);
+    CHECK(FileUtils::writeFile(path, big));
+    CHECK(FileUtils::readFile(path, content));
+    CHECK(content == big);
+}
+
+static void testListDirectory()
+{
+    std::vector<std::string> names;
+
+    mkdir(inTestDir("listing").c_str(), 0755);
+    mkdir(inTestDir("listing/dir1").c_str(), 0755);
+    mkdir(inTestDir("emptydir").c_str(), 0755);
+    writeTestFile(inTestDir("listing/b.txt"), "b");
+    writeTestFile(inTestDir("listing/a.txt"), "a");
+    writeTestFile(inTestDir("listing/.hidden"), "h");
+
+    names.push_back("stale");                                       // the old content must go
+    CHECK(FileUtils::listDirectory(inTestDir("listing"), names));
+    std::sort(names.begin(), names.end());                          // readdir has no fixed order
+    CHECK(names.size() == 4);
+    CHECK(names.size() == 4 && names[0] == ".hidden" && names[1] == "a.txt"
+          && names[2] == "b.txt" && names[3] == "dir1");            // no "." and no ".."
+
+    CHECK(FileUtils::listDirectory(inTestDir("emptydir"), names));
+    CHECK(names.empty());
+
+    names.push_back("stale");
+    CHECK(!FileUtils::listDirectory(inTestDir("missing"), names));
+    CHECK(!FileUtils::listDirectory(inTestDir("file.txt"), names)); // a file is not a directory
+    CHECK(names.size() == 1);                                       // failure leaves it alone
+}
+
 int main()
 {
     testGetBasename();
@@ -153,6 +260,10 @@ int main()
     testIsDirectory();
     testIsRegularFile();
     testPermissions();
+    testReadFile();
+    testWriteFile();
+    testBinaryRoundTrip();
+    testListDirectory();
     removeTestFiles();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;

@@ -1,9 +1,12 @@
 #include "utils/FileUtils.hpp"
 
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstring>
+#include <fstream>
+#include <sstream>
 
 namespace
 {
@@ -78,5 +81,57 @@ namespace FileUtils
     bool isWritable(const std::string& path)
     {
         return access(path.c_str(), W_OK) == 0;
+    }
+
+    bool readFile(const std::string& path, std::string& content)
+    {
+        // On Linux a directory opens "fine" and then reads as empty: rule it out first.
+        if (!isRegularFile(path))
+            return false;
+        std::ifstream file(path.c_str(), std::ios::in | std::ios::binary);
+        if (!file)
+            return false;
+        std::ostringstream buffer;
+        // An empty file sets a failbit on `buffer`, but its text is still the right "".
+        buffer << file.rdbuf();
+        content = buffer.str();
+        return true;
+    }
+
+    bool writeFile(const std::string& path, const std::string& content)
+    {
+        std::ofstream file(path.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
+
+        if (!file)
+            return false;
+        file.write(content.data(), static_cast<std::streamsize>(content.size()));
+        file.close();                       // flushes: a full disk shows up here
+        return !file.fail();
+    }
+
+    bool listDirectory(const std::string& path, std::vector<std::string>& names)
+    {
+        DIR* directory = opendir(path.c_str());
+
+        if (directory == NULL)
+            return false;
+        try
+        {   
+            names.clear();
+            for (struct dirent* entry = readdir(directory); entry != NULL;
+                 entry = readdir(directory))
+            {
+                const std::string name = entry->d_name;
+                if (name != "." && name != "..")
+                    names.push_back(name);
+            }
+        }
+        catch (...)                         // out of memory: do not leak the open directory
+        {
+            closedir(directory);
+            throw;
+        }
+        closedir(directory);
+        return true;
     }
 }
