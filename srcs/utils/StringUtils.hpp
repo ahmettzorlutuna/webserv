@@ -30,6 +30,14 @@ namespace StringUtils
     // Returns false for empty input, any non-digit character or overflow.
     bool parseNumber(const std::string& str, size_t& result);
 
+    // Value 0-15 of a hex digit in either case, or -1 for any other character.
+    int hexDigitValue(char c);
+
+    // Parses a non-negative hexadecimal number such as "1f" or "A" (no "0x" prefix).
+    // Returns false for empty input, any non-hex character or overflow; `result` is
+    // only written on success.
+    bool parseHex(const std::string& str, size_t& result);
+
     // Parses a size with an optional k/m/g suffix, like nginx: "512", "10k", "1m", "2g".
     // Returns false for invalid input or overflow.
     bool parseSize(const std::string& str, size_t& result);
