@@ -39,7 +39,7 @@ static bool isKnownDirective(const std::string& name)
         "server", "location", "listen", "server_name", "root", "alias", "index", "autoindex",
         "error_page", "client_max_body_size", "allow_methods", "return", "upload_store", "cgi"
     };
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+    for (size_t i = 0; i < 14; ++i)
     {
         if (name == names[i])
             return true;
