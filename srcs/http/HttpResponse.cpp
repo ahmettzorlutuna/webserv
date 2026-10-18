@@ -84,14 +84,49 @@ bool HttpResponse::isKeepAlive() const
     return _keepAlive;
 }
 
+bool HttpResponse::hasHeader(const std::string& name) const
+{
+    const std::string key = StringUtils::toLower(name);
+
+    for (size_t i = 0; i < _headers.size(); ++i)
+    {
+        if (StringUtils::toLower(_headers[i].first) == key)
+            return true;
+    }
+    return false;
+}
+
+std::string HttpResponse::formatDate(std::time_t time)
+{
+    char buffer[64];
+    const struct tm* parts = std::gmtime(&time);
+
+    // gmtime() or strftime() failing is not expected; a valid date is still better than none.
+    if (parts == NULL
+        || std::strftime(buffer, sizeof(buffer), "%a, %d %b %Y %H:%M:%S GMT", parts) == 0)
+        return "Thu, 01 Jan 1970 00:00:00 GMT";
+    return buffer;
+}
+
 std::string HttpResponse::serialize() const
 {
-    // TODO(phase 2, http): add the Date, Server and Connection headers.
     std::string result = "HTTP/1.1 " + StringUtils::toString(_status) + " "
                        + StatusCodes::reasonPhrase(_status) + "\r\n";
+
     for (size_t i = 0; i < _headers.size(); ++i)
+    {
+        // These two depend on the response itself: a copy from a handler could contradict them.
+        const std::string name = StringUtils::toLower(_headers[i].first);
+        if (name == "content-length" || name == "connection")
+            continue;
         result += _headers[i].first + ": " + _headers[i].second + "\r\n";
+    }
     result += "Content-Length: " + StringUtils::toString(_body.size()) + "\r\n";
+    if (!hasHeader("Date"))
+        result += "Date: " + formatDate(std::time(NULL)) + "\r\n";
+    if (!hasHeader("Server"))
+        result += std::string("Server: ") + SERVER_SOFTWARE + "\r\n";
+    result += _keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
     result += "\r\n";
     result += _body;
     return result;

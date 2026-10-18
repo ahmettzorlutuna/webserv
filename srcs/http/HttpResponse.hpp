@@ -1,9 +1,13 @@
 #ifndef HTTPRESPONSE_HPP
 #define HTTPRESPONSE_HPP
 
+#include <ctime>
 #include <string>
 #include <utility>
 #include <vector>
+
+// Value of the Server header, and of the footer of the default error pages.
+const char* const SERVER_SOFTWARE = "webserv/1.0";
 
 // One HTTP response; serialize() turns it into the bytes sent to the client.
 class HttpResponse
@@ -27,11 +31,18 @@ public:
     const std::string& getBody() const;
     bool               isKeepAlive() const;
 
-    // Status line + headers + empty line + body. Content-Length is always added.
+    // Status line + headers + empty line + body. The headers that depend on the response
+    // itself are always written by us: Content-Length and Connection (a copy set by a
+    // handler is dropped). Date and Server are added unless a handler already set them.
     std::string serialize() const;
+
+    // An HTTP date: formatDate(0) -> "Thu, 01 Jan 1970 00:00:00 GMT" (always UTC).
+    static std::string formatDate(std::time_t time);
 
 private:
     typedef std::vector<std::pair<std::string, std::string> > HeaderList;
+
+    bool hasHeader(const std::string& name) const;   // names are case-insensitive
 
     int         _status;
     HeaderList  _headers;
