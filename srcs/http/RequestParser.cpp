@@ -210,8 +210,10 @@ bool RequestParser::normalizePath(const std::string& path, std::string& result)
     result.clear();
     for (size_t i = 0; i < stack.size(); ++i)
         result += "/" + stack[i];
-    // The root, and a directory request ("/a/"), end with a slash.
-    if (result.empty() || path[path.size() - 1] == '/')
+    // The root and anything that names a directory ("/a/", "/a/.", "/a/..") end with a slash.
+    const bool endsWithSlash = !path.empty() && path[path.size() - 1] == '/';
+    const bool endsWithDots = !parts.empty() && (parts.back() == "." || parts.back() == "..");
+    if (result.empty() || endsWithSlash || endsWithDots)
         result += "/";
     return true;
 }
@@ -263,11 +265,11 @@ bool RequestParser::splitHeaderLine(const std::string& line, std::string& name,
     name = line.substr(0, colonPos);
     value = StringUtils::trim(line.substr(colonPos + 1));
     return isValidHeaderName(name) && !hasControlCharacter(value, true);
-
 }
 
 // Adds one header to _request. A repeated header is joined with ", " ("Accept: a" and
-// "Accept: b" become "a, b"), except Host and Content-Length, which may appear only once: two of them would make the target or the body length ambiguous (answers 400).
+// "Accept: b" become "a, b"), except Host and Content-Length, which may appear only once:
+// two of them would make the target or the body length ambiguous (answers 400).
 bool RequestParser::storeHeader(const std::string& name, const std::string& value)
 {
     if (!_request.hasHeader(name))

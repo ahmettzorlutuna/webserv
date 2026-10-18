@@ -512,6 +512,144 @@ static void testPipelining()
     CHECK(parser.getRequest().getBody().empty());
 }
 
+static void testDirectoryPaths()
+{
+    // A path whose last segment is "." or ".." names a directory, so it keeps a slash.
+    expectRequestLine("GET /a/b/.. HTTP/1.1\r\n", "GET", "/a/b/..", "/a/", "", "HTTP/1.1");
+    expectRequestLine("GET /a/. HTTP/1.1\r\n", "GET", "/a/.", "/a/", "", "HTTP/1.1");
+    expectRequestLine("GET /a/./b/. HTTP/1.1\r\n", "GET", "/a/./b/.", "/a/b/", "", "HTTP/1.1");
+    expectRequestLine("GET /a/b/../c HTTP/1.1\r\n", "GET", "/a/b/../c", "/a/c", "", "HTTP/1.1");
+    expectRequestLine("GET /a/.. HTTP/1.1\r\n", "GET", "/a/..", "/", "", "HTTP/1.1");
+    expectRequestLine("GET /a/... HTTP/1.1\r\n", "GET", "/a/...", "/a/...", "", "HTTP/1.1");
+}
+
+static void testTransferEncodingAndLength()
+{
+    const std::string post = "POST /x HTTP/1.1\r\nHost: a\r\n";
+
+    expectDone(post + "Transfer-Encoding: Chunked\r\n\r\n0\r\n\r\n", "", "", "");     // letter case
+    expectRejected(post + "Transfer-Encoding: gzip, chunked\r\n\r\n", 501);
+    expectRejected(post + "Transfer-Encoding:\r\n\r\n", 501);                         // empty
+    expectRejected(post + "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n", 501);
+
+    expectDone(post + "Content-Length: 05\r\n\r\nhello", "", "", "hello");            // leading zero
+    expectRejected(post + "Content-Length: +5\r\n\r\nhello", 400);
+    expectRejected(post + "Content-Length: -0\r\n\r\n", 400);
+    expectRejected(post + "Content-Length: 5 5\r\n\r\nhello", 400);
+    expectRejected(post + "Content-Length: 0x5\r\n\r\nhello", 400);
+    expectRejected(post + "Content-Length:\r\n\r\n", 400);                            // empty
+    expectRejected(post + "Content-Length: 99999999999999999999999999\r\n\r\n", 400);  // overflow
+}
+
+static void testLimitBoundaries()
+{
+    const std::string chunked = "POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+    // The chunk size line may be 1024 bytes long, not 1025.
+    expectDone(chunked + "5;" + std::string(1022, 'a') + "\r\nhello\r\n0\r\n\r\n", "", "", "hello");
+    expectRejected(chunked + "5;" + std::string(1023, 'a') + "\r\nhello\r\n0\r\n\r\n", 400);
+
+    // The request line limit with lone "\n" line ends: 8192 fits, 8193 does not.
+    expectRequestLine("GET /" + std::string(8178, 'a') + " HTTP/1.1\n", "GET",
+                      "/" + std::string(8178, 'a'), "/" + std::string(8178, 'a'), "", "HTTP/1.1");
+    expectRejected("GET /" + std::string(8179, 'a') + " HTTP/1.1\n", 414);
+
+    // The header block limit with lone "\n" line ends: "Host: a\n" (8) + "X: " + n + "\n"
+    // + the blank "\n" = n + 13 bytes.
+    const std::string lf = "GET / HTTP/1.1\nHost: a\nX: ";
+    expectDone(lf + std::string(32755, 'a') + "\n\n", "", "");
+    expectRejected(lf + std::string(32756, 'a') + "\n\n", 431);
+
+    // Many headers that are small one by one but too big together: 431 by size.
+    std::string many = "GET / HTTP/1.1\r\nHost: a\r\n";
+    for (int i = 0; i < 90; ++i)
+        many += "X-" + StringUtils::toString(i) + ": " + std::string(400, 'v') + "\r\n";
+    expectRejected(many + "\r\n", 431);
+
+    // Trailers share the budget of the header block: the head of this request takes 39
+    // bytes, and "X: " + n + "\r\n" + the blank "\r\n" take n + 7 more.
+    expectDone(chunked + "0\r\nX: " + std::string(32722, 'a') + "\r\n\r\n", "", "", "");
+    expectRejected(chunked + "0\r\nX: " + std::string(32723, 'a') + "\r\n\r\n", 431);
+}
+
+static void testResetAfterDone()
+{
+    const std::string part1 = "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi"
+                              "POST /b HTTP/1.1\r\nHost: x\r\nContent-Le";     // half of the next
+    const std::string part2 = "ngth: 20\r\n\r\n" + std::string(20, 'z');
+    RequestParser parser;
+
+    parser.append(part1.data(), part1.size());
+    CHECK(parser.parse() == RequestParser::HEADERS_DONE);
+    parser.setBodyLimit(10);
+    CHECK(parser.parse() == RequestParser::DONE);
+    CHECK(parser.parse() == RequestParser::DONE);                // DONE stays DONE
+    CHECK(parser.getRequest().getBody() == "hi");
+
+    parser.reset();
+    CHECK(parser.parse() == RequestParser::NEED_MORE);           // the half request waits
+    parser.append(part2.data(), part2.size());
+    CHECK(parser.parse() == RequestParser::HEADERS_DONE);
+    // No setBodyLimit() this time: reset() must have forgotten the old limit of 10.
+    CHECK(parser.parse() == RequestParser::DONE);
+    CHECK(parser.getRequest().getPath() == "/b");
+    CHECK(parser.getRequest().getBody() == std::string(20, 'z'));
+}
+
+// Feeds the input in pieces of 1 to 7 bytes; a small seeded generator picks the sizes.
+static RequestParser::Status feedInRandomPieces(RequestParser& parser, const std::string& input,
+                                                unsigned int seed)
+{
+    RequestParser::Status status = RequestParser::NEED_MORE;
+    size_t pos = 0;
+
+    while (pos < input.size())
+    {
+        seed = seed * 1103515245u + 12345u;
+        size_t piece = 1 + (seed >> 16) % 7;
+        if (piece > input.size() - pos)
+            piece = input.size() - pos;
+        parser.append(&input[pos], piece);
+        pos += piece;
+        status = parser.parse();
+        if (status == RequestParser::HEADERS_DONE)
+            status = parser.parse();
+    }
+    return status;
+}
+
+// Cutting the input anywhere must not change the outcome.
+static void expectSameInRandomPieces(const std::string& input)
+{
+    RequestParser whole;
+    const RequestParser::Status expected = feed(whole, input, false);
+
+    for (unsigned int seed = 1; seed <= 40; ++seed)
+    {
+        RequestParser pieces;
+        const RequestParser::Status status = feedInRandomPieces(pieces, input, seed);
+
+        if (status != expected || pieces.getErrorStatus() != whole.getErrorStatus()
+            || pieces.getRequest().getPath() != whole.getRequest().getPath()
+            || pieces.getRequest().getBody() != whole.getRequest().getBody())
+            report("split " + StringUtils::toString(seed) + " gives another result", input, false);
+    }
+}
+
+static void testRandomSplits()
+{
+    const std::string chunked = "POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+    expectSameInRandomPieces("GET /a%20b?x=1 HTTP/1.1\r\nHost: a\r\nAccept: x\r\nAccept: y\r\n\r\n");
+    expectSameInRandomPieces("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 11\r\n\r\nhello world");
+    expectSameInRandomPieces(chunked + "5\r\nhello\r\n6\r\n world\r\n0\r\nX: 1\r\n\r\n");
+    expectSameInRandomPieces(chunked + "zz\r\n");
+    expectSameInRandomPieces("GET /../x HTTP/1.1\r\n\r\n");
+    expectSameInRandomPieces("\r\n\r\nGET / HTTP/1.0\r\n\r\n");
+    expectSameInRandomPieces("GET / HTTP/1.1\r\nHost: a\r\nBad Header: x\r\n\r\n");
+    expectSameInRandomPieces("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhel");
+}
+
 static void testPartialInput()
 {
     expectNeedMore("");
@@ -574,6 +712,11 @@ int main()
     testChunkedBodyLimit();
     testChunkedPipelining();
     testPipelining();
+    testDirectoryPaths();
+    testTransferEncodingAndLength();
+    testLimitBoundaries();
+    testResetAfterDone();
+    testRandomSplits();
     testRequestLineLimits();
     testPartialInput();
     testFailureIsSticky();
