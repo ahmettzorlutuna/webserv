@@ -40,6 +40,9 @@ private:
         HEADERS,        // the request line is done, the header lines come next
         BODY,           // the body has a Content-Length: read that many bytes
         CHUNK_SIZE,     // the body is chunked: next comes a chunk size line
+        CHUNK_DATA,     // inside a chunk: read its bytes
+        CHUNK_DATA_END, // the "\r\n" that closes a chunk
+        TRAILERS,       // after the last chunk: skip the trailer lines up to the empty line
         COMPLETE,       // the whole request has been parsed
         ERROR           // invalid request: parse() keeps returning FAILED
     };
@@ -63,6 +66,18 @@ private:
     // setBodyLimit() (413), then moves Content-Length bytes from _buffer into the request.
     // Returns true once the whole body is there, false while it waits for more bytes.
     bool parseBody();
+
+    // The chunked states. A chunked body looks like "5\r\nhello\r\n0\r\n\r\n": a hex size
+    // line, that many bytes and a "\r\n", repeated, then a chunk of size 0 and an empty line.
+    // Like the other state functions they return true when they made progress and false
+    // when they need more bytes or failed.
+    bool parseChunkSize();      // reads "5" (a ";extension" is dropped), checks the body limit
+    bool parseChunkData();      // moves the bytes of the current chunk into the body
+    bool parseChunkDataEnd();   // expects the "\r\n" after the bytes of a chunk
+    bool parseTrailers();       // skips the lines after the last chunk, up to the empty line
+
+    // Runs the function of the current state; false for states with nothing to read.
+    bool parseCurrentState();
 
     // Splits "Host:  a.com " into name "Host" and value "a.com" (spaces around the value are
     // trimmed). Returns false for a line that cannot be a header: it starts with a space or
@@ -117,6 +132,7 @@ private:
     size_t      _headerBytes;     // bytes of header lines read so far (for the 431 limit)
     bool        _headersComplete; // the empty line after the headers was read and accepted
     bool        _headersReported; // parse() already returned HEADERS_DONE for this request
+    size_t      _chunkRemaining;  // bytes of the current chunk that have not arrived yet
 };
 
 #endif

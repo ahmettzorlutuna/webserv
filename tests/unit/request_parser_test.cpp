@@ -320,6 +320,77 @@ static void testBodyLimit()
     expectRejected(head + "50000000\r\n\r\n", 413, 1048576);
 }
 
+static void testChunkedBody()
+{
+    const std::string head = "POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+    expectDone(head + "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n", "", "", "hello world");
+    expectDone(head + "0\r\n\r\n", "", "", "");
+    expectDone(head + "5;name=value\r\nhello\r\n0\r\n\r\n", "", "", "hello");   // extension ignored
+    expectDone(head + "a\r\n0123456789\r\n0\r\n\r\n", "", "", "0123456789");   // sizes are hex
+    expectDone(head + "A\r\n0123456789\r\n0\r\n\r\n", "", "", "0123456789");
+    expectDone(head + "1F\r\n" + std::string(31, 'x') + "\r\n0\r\n\r\n", "", "", std::string(31, 'x'));
+    expectDone(head + "3\r\nabc\r\n0\r\nX-Trailer: 1\r\nY: 2\r\n\r\n", "", "", "abc");   // trailers ignored
+    expectDone(head + "3\r\n" + std::string("a\0b", 3) + "\r\n0\r\n\r\n", "", "", std::string("a\0b", 3));
+    // The size decides where a chunk ends, not what the data looks like.
+    expectDone(head + "5\r\n\r\n0\r\n\r\n0\r\n\r\n", "", "", "\r\n0\r\n");
+
+    expectIncomplete(head);
+    expectIncomplete(head + "5");
+    expectIncomplete(head + "5\r\nhel");
+    expectIncomplete(head + "5\r\nhello");
+    expectIncomplete(head + "5\r\nhello\r\n");
+    expectIncomplete(head + "5\r\nhello\r\n0\r\n");
+    expectIncomplete(head + "5\r\nhello\r\n0\r\n\r");
+}
+
+static void testBrokenChunkedBody()
+{
+    const std::string head = "POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+    expectRejected(head + "zz\r\nhello\r\n0\r\n\r\n", 400);              // size is not hex
+    expectRejected(head + "\r\n", 400);                                   // empty size line
+    expectRejected(head + "-1\r\n", 400);
+    expectRejected(head + "5 5\r\nhello\r\n0\r\n\r\n", 400);
+    expectRejected(head + "ffffffffffffffffffff\r\nx", 400);             // too big for a number
+    expectRejected(head + "5\r\nhelloXX0\r\n\r\n", 400);                  // no CRLF after the data
+    expectRejected(head + "5\r\nhello\n0\r\n\r\n", 400);                  // a lone "\n" is not enough
+    expectRejected(head + "5;" + std::string(2000, 'a') + "\r\n", 400);   // size line too long
+    expectRejected(head + "5;" + std::string(2000, 'a'), 400);            // ... and never ends
+    expectRejected(head + "0\r\nX: " + std::string(40000, 'a') + "\r\n\r\n", 431);   // huge trailer
+}
+
+static void testChunkedBodyLimit()
+{
+    const std::string head = "POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const std::string two = head + "3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n";
+
+    expectDone(two, "", "", "abcdef", 6);                                // exactly at the limit
+    expectRejected(two, 413, 5);                                         // the 2nd chunk crosses it
+    expectRejected(head + "5\r\nhello\r\n0\r\n\r\n", 413, 4);
+    expectRejected(head + "ffff\r\n", 413, 100);                         // announced size alone
+    expectDone(head + "ffff\r\n" + std::string(65535, 'z') + "\r\n0\r\n\r\n", "", "",
+               std::string(65535, 'z'), 0);                              // 0 = no limit
+}
+
+static void testChunkedPipelining()
+{
+    const std::string both = "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+                             "2\r\nhi\r\n0\r\n\r\n"
+                             "GET /b HTTP/1.1\r\nHost: x\r\n\r\n";
+    RequestParser parser;
+
+    parser.append(both.data(), both.size());
+    CHECK(parser.parse() == RequestParser::HEADERS_DONE);
+    CHECK(parser.parse() == RequestParser::DONE);
+    CHECK(parser.getRequest().getBody() == "hi");
+
+    parser.reset();
+    CHECK(parser.parse() == RequestParser::HEADERS_DONE);
+    CHECK(parser.parse() == RequestParser::DONE);
+    CHECK(parser.getRequest().getPath() == "/b");
+}
+
 // Two requests in one recv(): the bytes after the first body belong to the next request.
 static void testPipelining()
 {
@@ -392,6 +463,10 @@ int main()
     testHeaderLimits();
     testContentLengthBody();
     testBodyLimit();
+    testChunkedBody();
+    testBrokenChunkedBody();
+    testChunkedBodyLimit();
+    testChunkedPipelining();
     testPipelining();
     testRequestLineLimits();
     testPartialInput();

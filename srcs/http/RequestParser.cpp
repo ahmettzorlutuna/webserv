@@ -15,6 +15,7 @@ const int STATUS_PAYLOAD_TOO_LARGE = 413;
 
 const size_t MAX_REQUEST_LINE_BYTES = 8192;
 const size_t MAX_HEADER_BYTES = 32768;
+const size_t MAX_CHUNK_LINE_BYTES = 1024;
 
 namespace
 {
@@ -31,7 +32,8 @@ namespace
 
 RequestParser::RequestParser()
     : _buffer(), _request(), _bodyLimit(0), _errorStatus(0), _state(REQUEST_LINE),
-      _contentLength(0), _headerBytes(0), _headersComplete(false), _headersReported(false)
+      _contentLength(0), _headerBytes(0), _headersComplete(false), _headersReported(false),
+      _chunkRemaining(0)
 {
 }
 
@@ -308,6 +310,97 @@ bool RequestParser::parseBody()
     return true;
 }
 
+bool RequestParser::parseChunkSize()
+{
+    std::string line;
+    size_t size = 0;
+
+    if (!extractLine(line))
+    {
+        // Same idea as the other lines: wait, but not for an endless one.
+        if (_buffer.size() > MAX_CHUNK_LINE_BYTES + 1)
+            return fail(STATUS_BAD_REQUEST);
+        return false;
+    }
+    if (line.size() > MAX_CHUNK_LINE_BYTES)
+        return fail(STATUS_BAD_REQUEST);
+    // "5;name=value": everything from the ';' on is an extension we do not use.
+    line = line.substr(0, line.find(';'));
+    if (!StringUtils::parseHex(StringUtils::trim(line), size))
+        return fail(STATUS_BAD_REQUEST);
+    if (size == 0)
+    {
+        _state = TRAILERS;
+        return true;
+    }
+    const size_t used = _request.getBody().size();
+    if (_bodyLimit != 0 && (used > _bodyLimit || size > _bodyLimit - used))
+        return fail(STATUS_PAYLOAD_TOO_LARGE);
+    _chunkRemaining = size;
+    _state = CHUNK_DATA;
+    return true;
+}
+
+bool RequestParser::parseChunkData()
+{
+    const size_t available = std::min(_chunkRemaining, _buffer.size());
+
+    _request.appendBody(_buffer.data(), available);
+    _buffer.erase(0, available);
+    _chunkRemaining -= available;
+    if (_chunkRemaining > 0)
+        return false;
+    _state = CHUNK_DATA_END;
+    return true;
+}
+
+bool RequestParser::parseChunkDataEnd()
+{
+    if (_buffer.size() < 2)
+        return false;
+    if (_buffer.compare(0, 2, "\r\n") != 0)
+        return fail(STATUS_BAD_REQUEST);
+    _buffer.erase(0, 2);
+    _state = CHUNK_SIZE;
+    return true;
+}
+
+bool RequestParser::parseTrailers()
+{
+    std::string line;
+    const size_t bufferedBefore = _buffer.size();
+
+    // Trailers are not used, but they must not grow without limit: they share the
+    // budget of the header block.
+    if (!extractLine(line))
+    {
+        if (_headerBytes + _buffer.size() > MAX_HEADER_BYTES)
+            return fail(STATUS_HEADER_TOO_LARGE);
+        return false;
+    }
+    _headerBytes += bufferedBefore - _buffer.size();
+    if (_headerBytes > MAX_HEADER_BYTES)
+        return fail(STATUS_HEADER_TOO_LARGE);
+    if (line.empty())
+        _state = COMPLETE;
+    return true;
+}
+
+bool RequestParser::parseCurrentState()
+{
+    switch (_state)
+    {
+        case REQUEST_LINE:    return parseRequestLine();
+        case HEADERS:         return parseHeaders();
+        case BODY:            return parseBody();
+        case CHUNK_SIZE:      return parseChunkSize();
+        case CHUNK_DATA:      return parseChunkData();
+        case CHUNK_DATA_END:  return parseChunkDataEnd();
+        case TRAILERS:        return parseTrailers();
+        default:              return false;     // COMPLETE and ERROR have nothing to read
+    }
+}
+
 bool RequestParser::parseRequestLine()
 {
     std::string line;
@@ -338,14 +431,7 @@ RequestParser::Status RequestParser::parse()
     // One recv() may bring several lines: keep going while a step made progress.
     while (progressed && _state != ERROR)
     {
-        if (_state == REQUEST_LINE)
-            progressed = parseRequestLine();
-        else if (_state == HEADERS)
-            progressed = parseHeaders();
-        else if (_state == BODY)
-            progressed = parseBody();
-        else
-            progressed = false;     // TODO(phase 2, http): the chunked states.
+        progressed = parseCurrentState();
     }
     if (_state == ERROR)
         return FAILED;
@@ -387,4 +473,5 @@ void RequestParser::reset()
     _headerBytes = 0;
     _headersComplete = false;
     _headersReported = false;
+    _chunkRemaining = 0;
 }
