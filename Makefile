@@ -22,7 +22,7 @@ CONFIG_SRCS     := config/ConfigParser.cpp \
                    config/LocationConfig.cpp \
                    config/ServerConfig.cpp
 
-CORE_SRCS       :=
+CORE_SRCS       := core/Poller.cpp
 
 HTTP_SRCS       := http/ConnectionInfo.cpp \
                    http/HttpRequest.cpp \
