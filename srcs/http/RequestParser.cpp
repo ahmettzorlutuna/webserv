@@ -1,6 +1,7 @@
 #include "http/RequestParser.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 #include "utils/StringUtils.hpp"
@@ -17,6 +18,7 @@ const size_t MAX_REQUEST_LINE_BYTES = 8192;
 const size_t MAX_HEADER_BYTES = 32768;
 const size_t MAX_CHUNK_LINE_BYTES = 1024;
 const size_t MAX_LEADING_BLANK_LINES = 8;
+const size_t MAX_HEADER_COUNT = 100;
 
 namespace
 {
@@ -29,14 +31,38 @@ namespace
         return byte < 0x20 || byte == 0x7f;
     }
 
-    bool hasControlCharacter(const std::string& text)
+    // A tab is a legal part of a header value, so the caller can allow it.
+    bool hasControlCharacter(const std::string& text, bool allowTab)
     {
         for (size_t i = 0; i < text.size(); ++i)
         {
+            if (allowTab && text[i] == '\t')
+                continue;
             if (isControlCharacter(text[i]))
                 return true;
         }
         return false;
+    }
+
+    // RFC 9110 "token" characters: letters, digits and !#$%&'*+-.^_`|~
+    // Spaces, control characters and separators such as ":" "=" "(" are not allowed.
+    bool isTokenCharacter(char c)
+    {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+            return true;
+        return c != '\0' && std::strchr("!#$%&'*+-.^_`|~", c) != NULL;
+    }
+
+    bool isValidHeaderName(const std::string& name)
+    {
+        if (name.empty())
+            return false;
+        for (size_t i = 0; i < name.size(); ++i)
+        {
+            if (!isTokenCharacter(name[i]))
+                return false;
+        }
+        return true;
     }
 
     // The shape "HTTP/<digit>.<digit>"; says nothing about which versions we support.
@@ -53,7 +79,7 @@ namespace
 RequestParser::RequestParser()
     : _buffer(), _request(), _bodyLimit(0), _errorStatus(0), _state(REQUEST_LINE),
       _contentLength(0), _headerBytes(0), _headersComplete(false), _headersReported(false),
-      _chunkRemaining(0), _blankLines(0)
+      _chunkRemaining(0), _blankLines(0), _headerCount(0)
 {
 }
 
@@ -113,7 +139,7 @@ int RequestParser::validateRequestLine(const std::string& method, const std::str
     if (method != "GET" && method != "HEAD" && method != "POST" && method != "DELETE")
         return STATUS_NOT_IMPLEMENTED;
 
-    if (target.empty() || target[0] != '/' || hasControlCharacter(target))
+    if (target.empty() || target[0] != '/' || hasControlCharacter(target, false))
         return STATUS_BAD_REQUEST;
 
     if (!hasHttpVersionFormat(version))
@@ -236,7 +262,7 @@ bool RequestParser::splitHeaderLine(const std::string& line, std::string& name,
 
     name = line.substr(0, colonPos);
     value = StringUtils::trim(line.substr(colonPos + 1));
-    return !name.empty() && name.find_first_of(" \t") == std::string::npos;
+    return isValidHeaderName(name) && !hasControlCharacter(value, true);
 
 }
 
@@ -270,6 +296,9 @@ bool RequestParser::validateHeaders()
         return fail(STATUS_BAD_REQUEST);
     if (hasEncoding)
     {
+        // HTTP/1.0 has no chunked coding: a 1.0 request that claims one is not trustworthy.
+        if (_request.getVersion() == "HTTP/1.0")
+            return fail(STATUS_BAD_REQUEST);
         if (StringUtils::toLower(_request.getHeader("Transfer-Encoding")) != "chunked")
             return fail(STATUS_NOT_IMPLEMENTED);
         _state = CHUNK_SIZE;
@@ -310,6 +339,10 @@ bool RequestParser::parseHeaders()
         _headersComplete = validateHeaders();
         return false;
     }
+    // Every header becomes a map entry: limit how many there can be.
+    ++_headerCount;
+    if (_headerCount > MAX_HEADER_COUNT)
+        return fail(STATUS_HEADER_TOO_LARGE);
     if (!splitHeaderLine(line, name, value))
         return fail(STATUS_BAD_REQUEST);
     return storeHeader(name, value);
@@ -504,4 +537,5 @@ void RequestParser::reset()
     _headersReported = false;
     _chunkRemaining = 0;
     _blankLines = 0;
+    _headerCount = 0;
 }

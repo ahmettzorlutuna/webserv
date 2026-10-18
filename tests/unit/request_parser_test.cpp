@@ -305,6 +305,66 @@ static void testBadHeaders()
     expectRejected("GET / HTTP/1.1\r\nHost: a\r\n: x\r\n\r\n", 400);            // empty name
 }
 
+static void testHeaderNames()
+{
+    const std::string host = "GET / HTTP/1.1\r\nHost: a\r\n";
+
+    // A name is a "token": letters, digits and !#$%&'*+-.^_`|~ . An underscore is allowed
+    // here; the CGI layer has to be careful with it (X_Foo and X-Foo become the same variable).
+    expectDone(host + "X_Foo: v\r\n\r\n", "x_foo", "v");
+    expectDone(host + "X-Real-IP: 1\r\n\r\n", "x-real-ip", "1");
+    expectDone(host + "!#$%&'*+-.^_`|~: v\r\n\r\n", "!#$%&'*+-.^_`|~", "v");
+
+    expectRejected(host + "A=b: v\r\n\r\n", 400);
+    expectRejected(host + "X(Y): v\r\n\r\n", 400);
+    expectRejected(host + "X,Y: v\r\n\r\n", 400);
+    expectRejected(host + "X/Y: v\r\n\r\n", 400);
+    expectRejected(host + "X;Y: v\r\n\r\n", 400);
+    expectRejected(host + "X<Y>: v\r\n\r\n", 400);
+    expectRejected(host + "X?Y: v\r\n\r\n", 400);
+    expectRejected(host + "X@Y: v\r\n\r\n", 400);
+    expectRejected(host + "X[Y]: v\r\n\r\n", 400);
+    expectRejected(host + "X{Y}: v\r\n\r\n", 400);
+    expectRejected(host + "X\\Y: v\r\n\r\n", 400);
+    expectRejected(host + "X\"Y: v\r\n\r\n", 400);
+    expectRejected(host + "X" + std::string(1, '\0') + "Y: v\r\n\r\n", 400);
+    expectRejected(host + "X" + std::string(1, '\x01') + "Y: v\r\n\r\n", 400);
+    expectRejected(host + "X" + std::string(1, '\x80') + "Y: v\r\n\r\n", 400);
+}
+
+static void testHeaderValues()
+{
+    const std::string host = "GET / HTTP/1.1\r\nHost: a\r\n";
+
+    // A tab inside a value is fine, and so are bytes above 127; the value can be empty.
+    expectDone(host + "X: a\tb\r\n\r\n", "x", "a\tb");
+    expectDone(host + "X: caf\xc3\xa9\r\n\r\n", "x", "caf\xc3\xa9");
+    expectDone(host + "X:\r\n\r\n", "x", "");
+
+    expectRejected(host + "X: a" + std::string(1, '\0') + "b\r\n\r\n", 400);
+    expectRejected(host + "X: a" + std::string(1, '\x01') + "b\r\n\r\n", 400);
+    expectRejected(host + "X: a" + std::string(1, '\x7f') + "b\r\n\r\n", 400);
+    expectRejected(host + "X: a\rb\r\n\r\n", 400);                     // a lone CR inside
+    expectRejected("GET / HTTP/1.1\r\nHost: a" + std::string(1, '\0') + "b\r\n\r\n", 400);
+}
+
+static void testHeaderCount()
+{
+    std::string hundred = "GET / HTTP/1.1\r\nHost: a\r\n";       // Host is the first of 100
+
+    for (int i = 0; i < 99; ++i)
+        hundred += "X-" + StringUtils::toString(i) + ": v\r\n";
+    expectDone(hundred + "\r\n", "", "");
+    expectRejected(hundred + "X-last: v\r\n\r\n", 431);          // the 101st header
+}
+
+static void testHttp10Chunked()
+{
+    expectRejected("POST /x HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400);
+    expectRejected("POST /x HTTP/1.0\r\nTransfer-Encoding: gzip\r\n\r\n", 400);
+    expectDone("POST /x HTTP/1.0\r\nContent-Length: 2\r\n\r\nhi", "", "", "hi");   // 1.0 is fine
+}
+
 static void testBodyRules()
 {
     expectRejected("POST /x HTTP/1.1\r\nHost: a\r\n\r\n", 411);
@@ -501,6 +561,10 @@ int main()
     testPathCleaning();
     testHeaders();
     testBadHeaders();
+    testHeaderNames();
+    testHeaderValues();
+    testHeaderCount();
+    testHttp10Chunked();
     testBodyRules();
     testHeaderLimits();
     testContentLengthBody();

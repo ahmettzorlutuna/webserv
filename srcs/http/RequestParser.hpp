@@ -81,7 +81,8 @@ private:
 
     // Splits "Host:  a.com " into name "Host" and value "a.com" (spaces around the value are
     // trimmed). Returns false for a line that cannot be a header: it starts with a space or
-    // tab, has no ':', or has an empty name or one with a space or tab in it ("Host : a").
+    // tab, has no ':', has a name that is not an RFC 9110 token ("Host : a", "A=b", empty),
+    // or has a control character other than a tab in the value.
     static bool splitHeaderLine(const std::string& line, std::string& name,
                                 std::string& value);
 
@@ -135,6 +136,7 @@ private:
     bool        _headersReported; // parse() already returned HEADERS_DONE for this request
     size_t      _chunkRemaining;  // bytes of the current chunk that have not arrived yet
     size_t      _blankLines;      // blank lines skipped before the request line
+    size_t      _headerCount;     // header lines read so far (for the header count limit)
 };
 
 #endif
