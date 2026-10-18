@@ -1,0 +1,211 @@
+#include "core/ServerManager.hpp"
+
+#include <unistd.h>
+
+#include <cstddef>
+#include <ctime>
+#include <exception>
+#include <iostream>
+
+// poll() returns at least this often, so timeouts are checked even when nothing happens.
+const int POLL_TIMEOUT_MS = 1000;
+
+ServerManager::ServerManager(const std::vector<ServerConfig>& servers)
+    : _servers(servers), _listeners(), _clients(), _poller()
+{
+    // The destructor does not run when a constructor throws, so clean up here.
+    try
+    {
+        setupListeners();
+    }
+    catch (...)
+    {
+        closeAll();
+        throw;
+    }
+}
+
+ServerManager::~ServerManager()
+{
+    closeAll();
+}
+
+void ServerManager::run()
+{
+    // TODO(phase 2, core): loop while g_running; SIGINT/SIGTERM handling comes in A2.5.
+    for (;;)
+    {
+        buildPollSet();
+        _poller.wait(POLL_TIMEOUT_MS);   // the only poll() of the server
+        dispatchEvents();
+        handleTimeouts();
+        removeClosedClients();   // only here, so no fd is closed or reused during dispatch
+    }
+}
+
+// --- Startup ----------------------------------------------------------------
+
+// One ListenSocket per host:port. Every server listening there is added to it
+// in config order, so the first one is the default server of that address.
+void ServerManager::setupListeners()
+{
+    for (size_t i = 0; i < _servers.size(); ++i)
+    {
+        const std::vector<ListenAddress>& addresses = _servers[i].getListens();
+        for (size_t j = 0; j < addresses.size(); ++j)
+        {
+            ListenSocket* listener = findListener(addresses[j]);
+            if (listener == NULL)
+                listener = openListener(addresses[j]);
+            listener->addServer(&_servers[i]);
+        }
+    }
+}
+
+ListenSocket* ServerManager::findListener(const ListenAddress& address) const
+{
+    for (std::map<int, ListenSocket*>::const_iterator it = _listeners.begin(); it != _listeners.end(); ++it)
+    {
+        const ListenAddress& existing = it->second->getAddress();
+        if (existing.host == address.host && existing.port == address.port)
+            return it->second;
+    }
+    return NULL;
+}
+
+ListenSocket* ServerManager::openListener(const ListenAddress& address)
+{
+    ListenSocket* listener = new ListenSocket(address);
+    try
+    {
+        listener->open();
+    }
+    catch (...)
+    {
+        delete listener;
+        throw;
+    }
+    _listeners[listener->getFd()] = listener;
+    std::cout << "webserv: listening on " << address.host << ":" << address.port << std::endl;
+    return listener;
+}
+
+// --- Event loop -------------------------------------------------------------
+
+// Rebuilt every iteration from the current state, so a closed fd is never polled.
+void ServerManager::buildPollSet()
+{
+    _poller.clear();
+    for (std::map<int, ListenSocket*>::const_iterator it = _listeners.begin(); it != _listeners.end(); ++it)
+        _poller.add(it->first, POLLIN);
+    for (std::map<int, Client*>::const_iterator it = _clients.begin(); it != _clients.end(); ++it)
+    {
+        if (it->second->getState() == Client::READING)
+            _poller.add(it->first, POLLIN);
+        else if (it->second->getState() == Client::WRITING)
+            _poller.add(it->first, POLLOUT);   // only while there is something to send
+    }
+}
+
+// At most one accept(), recv() or send() for each ready fd.
+void ServerManager::dispatchEvents()
+{
+    for (size_t i = 0; i < _poller.size(); ++i)
+    {
+        const short revents = _poller.getRevents(i);
+        if (revents == 0)
+            continue;
+        const int                              fd = _poller.getFd(i);
+        std::map<int, ListenSocket*>::iterator listener = _listeners.find(fd);
+        std::map<int, Client*>::iterator       client = _clients.find(fd);
+        try
+        {
+            if (listener != _listeners.end() && (revents & POLLIN))
+                acceptClient(*listener->second);
+            else if (client != _clients.end())
+                handleClientEvent(*client->second, revents);
+        }
+        catch (const std::exception& e)
+        {
+            // One failing connection must never stop the server.
+            if (client != _clients.end())
+                client->second->markClosing();
+            std::cerr << "webserv: [error] " << e.what() << std::endl;
+        }
+    }
+}
+
+// The new client is polled from the next iteration on: its first recv() waits for poll() too.
+void ServerManager::acceptClient(ListenSocket& listener)
+{
+    ConnectionInfo info;
+    const int      fd = listener.acceptClient(info.remoteAddress);
+    if (fd == -1)
+        return;
+    info.serverPort = listener.getAddress().port;
+
+    Client* client = NULL;
+    try
+    {
+        client = new Client(fd, info, listener.getServers());
+        _clients[fd] = client;
+    }
+    catch (...)
+    {
+        // Out of memory: drop only this connection.
+        if (client != NULL)
+            delete client;   // closes fd
+        else
+            close(fd);
+        throw;
+    }
+}
+
+void ServerManager::handleClientEvent(Client& client, short revents)
+{
+    const Client::State state = client.getState();
+    if (revents & (POLLERR | POLLNVAL))
+        client.markClosing();
+    else if (state == Client::READING && (revents & (POLLIN | POLLHUP)))
+        client.readOnce();      // recv() returns 0 when the client hung up
+    else if (state == Client::WRITING && (revents & POLLHUP))
+        client.markClosing();   // nobody is left to read the response
+    else if (state == Client::WRITING && (revents & POLLOUT))
+        client.writeOnce();
+}
+
+void ServerManager::handleTimeouts()
+{
+    // TODO(phase 2, core): answer a half-received request with 408 (A2.5).
+    const std::time_t now = std::time(NULL);
+    for (std::map<int, Client*>::iterator it = _clients.begin(); it != _clients.end(); ++it)
+    {
+        if (it->second->isTimedOut(now))
+            it->second->markClosing();
+    }
+}
+
+void ServerManager::removeClosedClients()
+{
+    std::map<int, Client*>::iterator it = _clients.begin();
+    while (it != _clients.end())
+    {
+        if (it->second->getState() == Client::CLOSING)
+        {
+            delete it->second;   // closes the socket
+            _clients.erase(it++);
+        }
+        else
+            ++it;
+    }
+}
+
+void ServerManager::closeAll()
+{
+    for (std::map<int, Client*>::iterator it = _clients.begin(); it != _clients.end(); ++it)
+        delete it->second;
+    _clients.clear();
+    for (std::map<int, ListenSocket*>::iterator it = _listeners.begin(); it != _listeners.end(); ++it)
+        delete it->second;
+    _listeners.clear();
+}

@@ -24,7 +24,8 @@ CONFIG_SRCS     := config/ConfigParser.cpp \
 
 CORE_SRCS       := core/Client.cpp \
                    core/ListenSocket.cpp \
-                   core/Poller.cpp
+                   core/Poller.cpp \
+                   core/ServerManager.cpp
 
 HTTP_SRCS       := http/ConnectionInfo.cpp \
                    http/HttpRequest.cpp \
