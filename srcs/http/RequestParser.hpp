@@ -115,7 +115,8 @@ private:
                             std::string& query);
 
     // Turns "%20"-style escapes into the bytes they stand for ("/a%20b" -> "/a b").
-    // Returns false for a broken escape ("%", "%2", "%zz") and for "%00".
+    // Returns false for a broken escape ("%", "%2", "%zz") and for an escape that stands
+    // for a control character (%00-%1f, %7f).
     static bool percentDecode(const std::string& encoded, std::string& decoded);
 
     // Resolves "." and ".." segments and drops empty ones ("//"): "/a/./b/../c/" -> "/a/c/".
@@ -133,6 +134,7 @@ private:
     bool        _headersComplete; // the empty line after the headers was read and accepted
     bool        _headersReported; // parse() already returned HEADERS_DONE for this request
     size_t      _chunkRemaining;  // bytes of the current chunk that have not arrived yet
+    size_t      _blankLines;      // blank lines skipped before the request line
 };
 
 #endif

@@ -21,10 +21,15 @@ static std::string printable(const std::string& text)
 
     for (size_t i = 0; i < text.size() && i < MAX_PRINTED_CHARS; ++i)
     {
+        const unsigned char byte = static_cast<unsigned char>(text[i]);
+
         if (text[i] == '\r')
             result += "\\r";
         else if (text[i] == '\n')
             result += "\\n";
+        else if (byte < 0x20 || byte == 0x7f)
+            result += "\\x" + StringUtils::toString(static_cast<int>(byte >> 4))
+                    + StringUtils::toString(static_cast<int>(byte & 0x0f));
         else
             result += text[i];
     }
@@ -204,6 +209,41 @@ static void testBrokenTargets()
     expectRejected("GET /%zz HTTP/1.1\r\n", 400);
     expectRejected("GET /a%00b HTTP/1.1\r\n", 400);
     expectRejected("GET /a% HTTP/1.1\r\n", 400);
+}
+
+static void testControlCharactersInTarget()
+{
+    // Raw control bytes: a NUL would cut the path short for every C function that
+    // reads it later, and a tab or DEL has no place in a URL.
+    expectRejected("GET /a" + std::string(1, '\0') + "b HTTP/1.1\r\n", 400);
+    expectRejected("GET /a" + std::string(1, '\x01') + "b HTTP/1.1\r\n", 400);
+    expectRejected("GET /a" + std::string(1, '\x7f') + "b HTTP/1.1\r\n", 400);
+    expectRejected("GET /a\tb HTTP/1.1\r\n", 400);
+
+    // Escapes that stand for a control character, "%0d%0a" being the header-injection one.
+    expectRejected("GET /a%00b HTTP/1.1\r\n", 400);
+    expectRejected("GET /a%0d%0aSet-Cookie:x HTTP/1.1\r\n", 400);
+    expectRejected("GET /a%0Ab HTTP/1.1\r\n", 400);
+    expectRejected("GET /a%09b HTTP/1.1\r\n", 400);
+    expectRejected("GET /a%1fb HTTP/1.1\r\n", 400);
+    expectRejected("GET /a%7Fb HTTP/1.1\r\n", 400);
+
+    // These are fine: a space, '~' and bytes above 127.
+    expectRequestLine("GET /a%20b HTTP/1.1\r\n", "GET", "/a%20b", "/a b", "", "HTTP/1.1");
+    expectRequestLine("GET /a%7eb HTTP/1.1\r\n", "GET", "/a%7eb", "/a~b", "", "HTTP/1.1");
+    expectRequestLine("GET /a%80" "b HTTP/1.1\r\n", "GET", "/a%80" "b", "/a\x80" "b", "", "HTTP/1.1");
+}
+
+static void testLeadingBlankLines()
+{
+    std::string eight;
+
+    for (int i = 0; i < 8; ++i)
+        eight += "\r\n";
+    expectRequestLine(eight + "GET / HTTP/1.1\r\n", "GET", "/", "/", "", "HTTP/1.1");
+    expectRejected(eight + "\r\n" + "GET / HTTP/1.1\r\n", 400);             // the 9th one is too many
+    expectRejected(std::string(9, '\n') + "GET / HTTP/1.1\r\n", 400);
+    expectRejected(std::string(100000, '\n'), 400);                         // endless blank lines
 }
 
 static void testPathCleaning()
@@ -456,6 +496,8 @@ int main()
     testValidRequestLines();
     testBrokenRequestLines();
     testBrokenTargets();
+    testControlCharactersInTarget();
+    testLeadingBlankLines();
     testPathCleaning();
     testHeaders();
     testBadHeaders();

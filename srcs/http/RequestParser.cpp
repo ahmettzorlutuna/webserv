@@ -16,9 +16,29 @@ const int STATUS_PAYLOAD_TOO_LARGE = 413;
 const size_t MAX_REQUEST_LINE_BYTES = 8192;
 const size_t MAX_HEADER_BYTES = 32768;
 const size_t MAX_CHUNK_LINE_BYTES = 1024;
+const size_t MAX_LEADING_BLANK_LINES = 8;
 
 namespace
 {
+    // Bytes 0x00-0x1f and 0x7f have no place in a request target: a NUL cuts the path
+    // short for every C function that reads it later, and CR or LF can split a response.
+    bool isControlCharacter(char c)
+    {
+        const unsigned char byte = static_cast<unsigned char>(c);
+
+        return byte < 0x20 || byte == 0x7f;
+    }
+
+    bool hasControlCharacter(const std::string& text)
+    {
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            if (isControlCharacter(text[i]))
+                return true;
+        }
+        return false;
+    }
+
     // The shape "HTTP/<digit>.<digit>"; says nothing about which versions we support.
     bool hasHttpVersionFormat(const std::string& version)
     {
@@ -33,7 +53,7 @@ namespace
 RequestParser::RequestParser()
     : _buffer(), _request(), _bodyLimit(0), _errorStatus(0), _state(REQUEST_LINE),
       _contentLength(0), _headerBytes(0), _headersComplete(false), _headersReported(false),
-      _chunkRemaining(0)
+      _chunkRemaining(0), _blankLines(0)
 {
 }
 
@@ -93,7 +113,7 @@ int RequestParser::validateRequestLine(const std::string& method, const std::str
     if (method != "GET" && method != "HEAD" && method != "POST" && method != "DELETE")
         return STATUS_NOT_IMPLEMENTED;
 
-    if (target.empty() || target[0] != '/')
+    if (target.empty() || target[0] != '/' || hasControlCharacter(target))
         return STATUS_BAD_REQUEST;
 
     if (!hasHttpVersionFormat(version))
@@ -132,9 +152,12 @@ bool RequestParser::percentDecode(const std::string& encoded, std::string& decod
             return false;
         const int high = StringUtils::hexDigitValue(encoded[i + 1]);
         const int low = StringUtils::hexDigitValue(encoded[i + 2]);
-        if (high < 0 || low < 0 || (high == 0 && low == 0))
+        if (high < 0 || low < 0)
             return false;
-        decoded += static_cast<char>(high * 16 + low);
+        const char decodedByte = static_cast<char>(high * 16 + low);
+        if (isControlCharacter(decodedByte))
+            return false;
+        decoded += decodedByte;
         i += 2;
     }
     return true;
@@ -415,9 +438,15 @@ bool RequestParser::parseRequestLine()
     }
     if (line.size() > MAX_REQUEST_LINE_BYTES)
         return fail(STATUS_URI_TOO_LONG);
-    // Blank lines before the request line are ignored (RFC 9112, section 2.2).
+    // Blank lines before the request line are ignored (RFC 9112, section 2.2), but only a
+    // few: endless ones would keep the parser busy without ever sending a request.
     if (line.empty())
+    {
+        ++_blankLines;
+        if (_blankLines > MAX_LEADING_BLANK_LINES)
+            return fail(STATUS_BAD_REQUEST);
         return true;
+    }
     if (!applyRequestLine(line))
         return false;
     _state = HEADERS;
@@ -474,4 +503,5 @@ void RequestParser::reset()
     _headersComplete = false;
     _headersReported = false;
     _chunkRemaining = 0;
+    _blankLines = 0;
 }
