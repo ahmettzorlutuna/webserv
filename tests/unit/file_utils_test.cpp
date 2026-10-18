@@ -1,0 +1,270 @@
+// Unit tests for FileUtils. Run them from the repository root (one command):
+//   make && c++ -Wall -Wextra -Werror -std=c++98 -I srcs -I tests/unit
+//       tests/unit/file_utils_test.cpp $(ls srcs/*/*.cpp)
+//       -o obj/file_utils_test && ./obj/file_utils_test
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "check.hpp"
+#include "utils/FileUtils.hpp"
+
+// The files below are created in a scratch directory under obj/ (which is not committed).
+static const char* const TEST_DIR = "obj/file_utils_test_tmp";
+
+static std::string inTestDir(const std::string& name)
+{
+    return std::string(TEST_DIR) + "/" + name;
+}
+
+static void writeTestFile(const std::string& path, const std::string& content)
+{
+    std::ofstream file(path.c_str(), std::ios::out | std::ios::binary);
+
+    file << content;
+}
+
+static void removeTestFiles()
+{
+    chmod(inTestDir("secret.txt").c_str(), 0600);
+    std::remove(inTestDir("file.txt").c_str());
+    std::remove(inTestDir("empty.txt").c_str());
+    std::remove(inTestDir("readonly.txt").c_str());
+    std::remove(inTestDir("secret.txt").c_str());
+    std::remove(inTestDir("written.bin").c_str());
+    std::remove(inTestDir("overwrite.txt").c_str());
+    std::remove(inTestDir("created_empty.txt").c_str());
+    std::remove(inTestDir("listing/a.txt").c_str());
+    std::remove(inTestDir("listing/b.txt").c_str());
+    std::remove(inTestDir("listing/.hidden").c_str());
+    rmdir(inTestDir("listing/dir1").c_str());
+    rmdir(inTestDir("listing").c_str());
+    rmdir(inTestDir("emptydir").c_str());
+    rmdir(inTestDir("sub").c_str());
+    rmdir(TEST_DIR);
+}
+
+static void createTestFiles()
+{
+    removeTestFiles();                      // a crashed earlier run may have left files behind
+    mkdir("obj", 0755);
+    mkdir(TEST_DIR, 0755);
+    mkdir(inTestDir("sub").c_str(), 0755);
+    writeTestFile(inTestDir("file.txt"), "hi");
+    writeTestFile(inTestDir("empty.txt"), "");
+    writeTestFile(inTestDir("readonly.txt"), "ro");
+    writeTestFile(inTestDir("secret.txt"), "secret");
+    chmod(inTestDir("readonly.txt").c_str(), 0444);
+    chmod(inTestDir("secret.txt").c_str(), 0000);
+}
+
+static void testExists()
+{
+    CHECK(FileUtils::exists(inTestDir("file.txt")));
+    CHECK(FileUtils::exists(inTestDir("empty.txt")));
+    CHECK(FileUtils::exists(inTestDir("sub")));
+    CHECK(FileUtils::exists(TEST_DIR));
+    CHECK(!FileUtils::exists(inTestDir("missing.txt")));
+    CHECK(!FileUtils::exists(inTestDir("file.txt") + "/x"));     // a file is not a directory
+    CHECK(!FileUtils::exists(""));
+}
+
+static void testIsDirectory()
+{
+    CHECK(FileUtils::isDirectory(TEST_DIR));
+    CHECK(FileUtils::isDirectory(inTestDir("sub")));
+    CHECK(FileUtils::isDirectory(inTestDir("sub") + "/"));
+    CHECK(FileUtils::isDirectory("."));
+    CHECK(!FileUtils::isDirectory(inTestDir("file.txt")));
+    CHECK(!FileUtils::isDirectory(inTestDir("missing")));
+    CHECK(!FileUtils::isDirectory(""));
+}
+
+static void testIsRegularFile()
+{
+    CHECK(FileUtils::isRegularFile(inTestDir("file.txt")));
+    CHECK(FileUtils::isRegularFile(inTestDir("empty.txt")));
+    CHECK(!FileUtils::isRegularFile(TEST_DIR));
+    CHECK(!FileUtils::isRegularFile(inTestDir("sub")));
+    CHECK(!FileUtils::isRegularFile(inTestDir("missing.txt")));
+    CHECK(!FileUtils::isRegularFile(""));
+}
+
+static void testPermissions()
+{
+    CHECK(FileUtils::isReadable(inTestDir("file.txt")));
+    CHECK(FileUtils::isReadable(TEST_DIR));
+    CHECK(!FileUtils::isReadable(inTestDir("missing.txt")));
+    CHECK(FileUtils::isWritable(inTestDir("file.txt")));
+    CHECK(FileUtils::isWritable(TEST_DIR));
+    CHECK(!FileUtils::isWritable(inTestDir("missing.txt")));
+
+    // root can read and write everything, so these two only make sense for other users.
+    if (geteuid() != 0)
+    {
+        CHECK(!FileUtils::isReadable(inTestDir("secret.txt")));
+        CHECK(FileUtils::isReadable(inTestDir("readonly.txt")));
+        CHECK(!FileUtils::isWritable(inTestDir("readonly.txt")));
+    }
+}
+
+static void testGetBasename()
+{
+    CHECK(FileUtils::getBasename("/a/b.py") == "b.py");
+    CHECK(FileUtils::getBasename("/a/b.tar.gz") == "b.tar.gz");
+    CHECK(FileUtils::getBasename("b.py") == "b.py");
+    CHECK(FileUtils::getBasename("/b.py") == "b.py");
+    CHECK(FileUtils::getBasename("./www/main/cgi-bin/hello.py") == "hello.py");
+    CHECK(FileUtils::getBasename("/a/.hidden") == ".hidden");
+    CHECK(FileUtils::getBasename("/a/b/") == "");          // a directory path has no file name
+    CHECK(FileUtils::getBasename("/") == "");
+    CHECK(FileUtils::getBasename("") == "");
+}
+
+static void testGetDirectory()
+{
+    CHECK(FileUtils::getDirectory("/a/b.py") == "/a");
+    CHECK(FileUtils::getDirectory("/a/b/c.py") == "/a/b");
+    CHECK(FileUtils::getDirectory("./www/main/cgi-bin/hello.py") == "./www/main/cgi-bin");
+    CHECK(FileUtils::getDirectory("b.py") == ".");         // no slash: the current directory
+    CHECK(FileUtils::getDirectory("/b.py") == "/");        // directly under the root
+    CHECK(FileUtils::getDirectory("/a/b/") == "/a/b");     // trailing slash: the path itself
+    CHECK(FileUtils::getDirectory("/") == "/");
+    CHECK(FileUtils::getDirectory("") == ".");
+}
+
+static void testGetExtension()
+{
+    CHECK(FileUtils::getExtension("/a/b.py") == ".py");
+    CHECK(FileUtils::getExtension("b.html") == ".html");
+    CHECK(FileUtils::getExtension("/a/b.tar.gz") == ".gz");        // only the last one
+    CHECK(FileUtils::getExtension("/a/b") == "");
+    CHECK(FileUtils::getExtension("/a.b/c") == "");                // the dot is in a directory name
+    CHECK(FileUtils::getExtension("/a.b/c.txt") == ".txt");
+    CHECK(FileUtils::getExtension("/a/.hidden") == "");            // a leading dot is not an extension
+    CHECK(FileUtils::getExtension("/a/.hidden.txt") == ".txt");
+    CHECK(FileUtils::getExtension("/a/b/") == "");
+    CHECK(FileUtils::getExtension("/a/b.") == ".");
+    CHECK(FileUtils::getExtension("") == "");
+    CHECK(FileUtils::getExtension("/a/B.PY") == ".PY");            // the case is kept
+}
+
+// Every byte value, including '\0', "\r\n" and bytes above 127, twice over.
+static std::string binarySample()
+{
+    std::string sample;
+
+    for (int round = 0; round < 2; ++round)
+    {
+        for (int byte = 0; byte < 256; ++byte)
+            sample += static_cast<char>(byte);
+    }
+    return sample;
+}
+
+static void testReadFile()
+{
+    std::string content = "stale";
+
+    CHECK(FileUtils::readFile(inTestDir("file.txt"), content));
+    CHECK(content == "hi");
+    CHECK(FileUtils::readFile(inTestDir("empty.txt"), content));    // an empty file is not an error
+    CHECK(content == "");
+
+    content = "untouched";
+    CHECK(!FileUtils::readFile(inTestDir("missing.txt"), content));
+    CHECK(!FileUtils::readFile(TEST_DIR, content));                 // a directory is not a file
+    CHECK(!FileUtils::readFile("", content));
+    CHECK(content == "untouched");                                  // failure leaves it alone
+
+    if (geteuid() != 0)
+        CHECK(!FileUtils::readFile(inTestDir("secret.txt"), content));
+}
+
+static void testWriteFile()
+{
+    const std::string path = inTestDir("overwrite.txt");
+    std::string content;
+
+    CHECK(FileUtils::writeFile(path, "a long first content"));
+    CHECK(FileUtils::writeFile(path, "short"));                     // replaces, does not append
+    CHECK(FileUtils::readFile(path, content) && content == "short");
+
+    CHECK(FileUtils::writeFile(inTestDir("created_empty.txt"), ""));
+    CHECK(FileUtils::isRegularFile(inTestDir("created_empty.txt")));
+
+    CHECK(!FileUtils::writeFile(inTestDir("missing_dir/file.txt"), "x"));
+    CHECK(!FileUtils::writeFile(TEST_DIR, "x"));                    // a directory cannot be written
+    if (geteuid() != 0)
+        CHECK(!FileUtils::writeFile(inTestDir("readonly.txt"), "x"));
+}
+
+static void testBinaryRoundTrip()
+{
+    const std::string path = inTestDir("written.bin");
+    const std::string sample = binarySample();
+    std::string big;
+    std::string content;
+
+    CHECK(FileUtils::writeFile(path, sample));
+    CHECK(FileUtils::readFile(path, content));
+    CHECK(content.size() == 512);
+    CHECK(content == sample);
+
+    for (int i = 0; i < 40000; ++i)                                 // about 1 MB
+        big += sample.substr(i % 256, 26);
+    CHECK(FileUtils::writeFile(path, big));
+    CHECK(FileUtils::readFile(path, content));
+    CHECK(content == big);
+}
+
+static void testListDirectory()
+{
+    std::vector<std::string> names;
+
+    mkdir(inTestDir("listing").c_str(), 0755);
+    mkdir(inTestDir("listing/dir1").c_str(), 0755);
+    mkdir(inTestDir("emptydir").c_str(), 0755);
+    writeTestFile(inTestDir("listing/b.txt"), "b");
+    writeTestFile(inTestDir("listing/a.txt"), "a");
+    writeTestFile(inTestDir("listing/.hidden"), "h");
+
+    names.push_back("stale");                                       // the old content must go
+    CHECK(FileUtils::listDirectory(inTestDir("listing"), names));
+    std::sort(names.begin(), names.end());                          // readdir has no fixed order
+    CHECK(names.size() == 4);
+    CHECK(names.size() == 4 && names[0] == ".hidden" && names[1] == "a.txt"
+          && names[2] == "b.txt" && names[3] == "dir1");            // no "." and no ".."
+
+    CHECK(FileUtils::listDirectory(inTestDir("emptydir"), names));
+    CHECK(names.empty());
+
+    names.push_back("stale");
+    CHECK(!FileUtils::listDirectory(inTestDir("missing"), names));
+    CHECK(!FileUtils::listDirectory(inTestDir("file.txt"), names)); // a file is not a directory
+    CHECK(names.size() == 1);                                       // failure leaves it alone
+}
+
+int main()
+{
+    testGetBasename();
+    testGetDirectory();
+    testGetExtension();
+    createTestFiles();
+    testExists();
+    testIsDirectory();
+    testIsRegularFile();
+    testPermissions();
+    testReadFile();
+    testWriteFile();
+    testBinaryRoundTrip();
+    testListDirectory();
+    removeTestFiles();
+    std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
+    return g_failures != 0;
+}

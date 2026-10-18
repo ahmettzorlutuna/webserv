@@ -30,6 +30,7 @@ CORE_SRCS       := core/Client.cpp \
 HTTP_SRCS       := http/ConnectionInfo.cpp \
                    http/HttpRequest.cpp \
                    http/HttpResponse.cpp \
+                   http/MimeTypes.cpp \
                    http/RequestDispatcher.cpp \
                    http/RequestParser.cpp \
                    http/Router.cpp \
@@ -39,7 +40,8 @@ HANDLER_SRCS    :=
 
 CGI_SRCS        := cgi/CgiProcess.cpp
 
-UTILS_SRCS      := utils/StringUtils.cpp
+UTILS_SRCS      := utils/FileUtils.cpp \
+                   utils/StringUtils.cpp
 
 SRCS    := $(addprefix $(SRC_DIR)/, $(MAIN_SRCS) $(CONFIG_SRCS) $(CORE_SRCS) \
             $(HTTP_SRCS) $(HANDLER_SRCS) $(CGI_SRCS) $(UTILS_SRCS))
