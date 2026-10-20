@@ -28,6 +28,7 @@ CORE_SRCS       := core/Client.cpp \
                    core/ServerManager.cpp
 
 HTTP_SRCS       := http/ConnectionInfo.cpp \
+                   http/ErrorPages.cpp \
                    http/HttpRequest.cpp \
                    http/HttpResponse.cpp \
                    http/MimeTypes.cpp \
