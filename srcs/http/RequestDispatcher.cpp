@@ -2,8 +2,7 @@
 
 #include <cstddef>
 
-#include "http/StatusCodes.hpp"
-#include "utils/StringUtils.hpp"
+#include "http/ErrorPages.hpp"
 
 DispatchResult::DispatchResult()
     : startCgi(false), response(), cgi()
@@ -44,14 +43,7 @@ DispatchResult RequestDispatcher::dispatch(const HttpRequest& request, const Rou
 
 HttpResponse RequestDispatcher::makeError(int status, const LocationConfig* location) const
 {
-    // TODO(phase 2, http): read the configured error_page file when there is one,
-    // otherwise build the nginx-style default page.
-    (void)location;
-    HttpResponse response;
-    response.setStatus(status);
-    response.setBody(StringUtils::toString(status) + " " + StatusCodes::reasonPhrase(status) + "\n",
-                     "text/plain");
-    return response;
+    return ErrorPages::build(status, location);
 }
 
 HttpResponse RequestDispatcher::fromCgiOutput(const std::string& rawOutput) const

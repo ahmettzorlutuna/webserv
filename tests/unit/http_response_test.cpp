@@ -1,0 +1,167 @@
+// Unit tests for HttpResponse. Run them from the repository root (one command):
+//   make && c++ -Wall -Wextra -Werror -std=c++98 -I srcs -I tests/unit
+//       tests/unit/http_response_test.cpp $(ls srcs/*/*.cpp)
+//       -o obj/http_response_test && ./obj/http_response_test
+#include <ctime>
+#include <string>
+
+#include "check.hpp"
+#include "http/HttpResponse.hpp"
+
+// How many times `needle` appears in `text`.
+static size_t countOf(const std::string& text, const std::string& needle)
+{
+    size_t count = 0;
+    std::string::size_type pos = text.find(needle);
+
+    while (pos != std::string::npos)
+    {
+        ++count;
+        pos = text.find(needle, pos + needle.size());
+    }
+    return count;
+}
+
+// The value of the "Date" header of a serialized response, or "" when there is none.
+static std::string dateOf(const std::string& response)
+{
+    const std::string::size_type start = response.find("Date: ");
+    if (start == std::string::npos)
+        return "";
+    const std::string::size_type end = response.find("\r\n", start);
+    return response.substr(start + 6, end - start - 6);
+}
+
+static void testFormatDate()
+{
+    CHECK(HttpResponse::formatDate(0) == "Thu, 01 Jan 1970 00:00:00 GMT");
+    CHECK(HttpResponse::formatDate(951782400) == "Tue, 29 Feb 2000 00:00:00 GMT");    // leap day
+    CHECK(HttpResponse::formatDate(1700000000) == "Tue, 14 Nov 2023 22:13:20 GMT");
+    CHECK(HttpResponse::formatDate(1700000000).size() == 29);
+}
+
+static void testExactLayout()
+{
+    HttpResponse response;
+
+    response.setStatus(200);
+    response.setBody("hello", "text/plain");
+    response.setHeader("Date", "Sun, 01 Jan 2023 00:00:00 GMT");   // fixed, so the text is exact
+    response.setKeepAlive(false);
+
+    CHECK(response.serialize() ==
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: text/plain\r\n"
+          "Date: Sun, 01 Jan 2023 00:00:00 GMT\r\n"
+          "Content-Length: 5\r\n"
+          "Server: webserv/1.0\r\n"
+          "Connection: close\r\n"
+          "\r\n"
+          "hello");
+}
+
+static void testDefaultHeaders()
+{
+    HttpResponse response;
+    response.setStatus(404);
+    response.setBody("nope", "text/html");
+
+    const std::string text = response.serialize();
+    const std::string date = dateOf(text);
+
+    CHECK(text.compare(0, 24, "HTTP/1.1 404 Not Found\r\n") == 0);
+    CHECK(countOf(text, "Content-Length: 4\r\n") == 1);
+    CHECK(countOf(text, "Server: webserv/1.0\r\n") == 1);
+    CHECK(countOf(text, "Connection: close\r\n") == 1);
+    CHECK(countOf(text, "Date: ") == 1);
+    CHECK(date.size() == 29 && date[3] == ',' && date.compare(25, 4, " GMT") == 0);
+    CHECK(text.find("\r\n\r\nnope") == text.size() - 8);              // the body ends it
+}
+
+static void testKeepAlive()
+{
+    HttpResponse response;
+
+    response.setKeepAlive(true);
+    CHECK(countOf(response.serialize(), "Connection: keep-alive\r\n") == 1);
+    CHECK(countOf(response.serialize(), "Connection: close\r\n") == 0);
+    response.setKeepAlive(false);
+    CHECK(countOf(response.serialize(), "Connection: close\r\n") == 1);
+}
+
+static void testHeadersFromHandlersAreChecked()
+{
+    HttpResponse response;
+
+    response.setBody("abc", "text/plain");
+    response.setHeader("Content-Length", "999");     // a wrong value from a handler or a script
+    response.addHeader("connection", "keep-alive");  // we decide this one ourselves
+    response.setKeepAlive(false);
+
+    const std::string text = response.serialize();
+
+    CHECK(countOf(text, "Content-Length: ") == 1);
+    CHECK(countOf(text, "Content-Length: 3\r\n") == 1);
+    CHECK(countOf(text, "onnection: ") == 1);        // "Connection" or "connection"
+    CHECK(countOf(text, "Connection: close\r\n") == 1);
+}
+
+static void testHeadersFromHandlersWeKeep()
+{
+    HttpResponse response;
+
+    response.setHeader("Date", "Mon, 02 Jan 2023 00:00:00 GMT");
+    response.setHeader("Server", "my-script/2.0");
+    response.addHeader("Set-Cookie", "a=1");
+    response.addHeader("Set-Cookie", "b=2");
+
+    const std::string text = response.serialize();
+
+    CHECK(countOf(text, "Date: ") == 1);
+    CHECK(countOf(text, "Date: Mon, 02 Jan 2023 00:00:00 GMT\r\n") == 1);
+    CHECK(countOf(text, "Server: ") == 1);
+    CHECK(countOf(text, "Server: my-script/2.0\r\n") == 1);
+    CHECK(countOf(text, "Set-Cookie: a=1\r\n") == 1);
+    CHECK(countOf(text, "Set-Cookie: b=2\r\n") == 1);
+}
+
+static void testBodies()
+{
+    HttpResponse empty;
+    HttpResponse binary;
+    const std::string bytes = std::string("a\0b\r\n", 5) + "\xff";
+
+    CHECK(countOf(empty.serialize(), "Content-Length: 0\r\n") == 1);
+    CHECK(empty.serialize().compare(empty.serialize().size() - 4, 4, "\r\n\r\n") == 0);
+
+    binary.setBody(bytes, "application/octet-stream");
+    const std::string text = binary.serialize();
+    CHECK(countOf(text, "Content-Length: 6\r\n") == 1);
+    CHECK(text.compare(text.size() - 6, 6, bytes) == 0);              // the bytes arrive intact
+}
+
+static void testReasonPhrases()
+{
+    HttpResponse response;
+
+    response.setStatus(201);
+    CHECK(response.serialize().compare(0, 20, "HTTP/1.1 201 Created") == 0);
+    response.setStatus(204);
+    CHECK(response.serialize().compare(0, 24, "HTTP/1.1 204 No Content\r") == 0);
+    response.setStatus(299);
+    CHECK(response.serialize().compare(0, 20, "HTTP/1.1 299 Unknown") == 0);
+}
+
+int main()
+{
+    testFormatDate();
+    testExactLayout();
+    testDefaultHeaders();
+    testKeepAlive();
+    testHeadersFromHandlersAreChecked();
+    testHeadersFromHandlersWeKeep();
+    testBodies();
+    testReasonPhrases();
+    std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
+    return g_failures != 0;
+}
