@@ -14,6 +14,11 @@ public:
     virtual ~StaticFileHandler();
 
     virtual HttpResponse handle(const HttpRequest& request, const RouteResult& route) const;
+
+private:
+    // The file itself: 200 with its content and a Content-Type chosen from the extension.
+    // 403 when it is not an ordinary file or cannot be read, 500 when reading it fails.
+    HttpResponse serveFile(const std::string& path, const LocationConfig* location) const;
 };
 
 #endif

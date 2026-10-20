@@ -23,9 +23,27 @@ static std::string inRoot(const std::string& name)
     return std::string(ROOT_DIR) + "/" + name;
 }
 
+// Every file the tests create, so that removing them is one loop.
+static const char* const TEST_FILES[] =
+{
+    "errors/404.html", "errors/403.html", "hello.txt", "page.html", "UPPER.HTML",
+    "image.png", "empty.txt", "noextension", "secret.txt"
+};
+
+// Every byte value, including '\0', "\r\n" and bytes above 127.
+static std::string binarySample()
+{
+    std::string sample;
+
+    for (int byte = 0; byte < 256; ++byte)
+        sample += static_cast<char>(byte);
+    return sample;
+}
+
 static void removeTestFiles()
 {
-    std::remove(inRoot("errors/404.html").c_str());
+    for (size_t i = 0; i < sizeof(TEST_FILES) / sizeof(TEST_FILES[0]); ++i)
+        std::remove(inRoot(TEST_FILES[i]).c_str());
     rmdir(inRoot("errors").c_str());
     rmdir(ROOT_DIR);
 }
@@ -37,6 +55,15 @@ static void createTestFiles()
     mkdir(ROOT_DIR, 0755);
     mkdir(inRoot("errors").c_str(), 0755);
     FileUtils::writeFile(inRoot("errors/404.html"), "<h1>Custom 404</h1>\n");
+    FileUtils::writeFile(inRoot("errors/403.html"), "<h1>Custom 403</h1>\n");
+    FileUtils::writeFile(inRoot("hello.txt"), "hello\n");
+    FileUtils::writeFile(inRoot("page.html"), "<html><body>Hi</body></html>\n");
+    FileUtils::writeFile(inRoot("UPPER.HTML"), "<p>upper</p>");
+    FileUtils::writeFile(inRoot("image.png"), binarySample());
+    FileUtils::writeFile(inRoot("empty.txt"), "");
+    FileUtils::writeFile(inRoot("noextension"), "data");
+    FileUtils::writeFile(inRoot("secret.txt"), "secret");
+    chmod(inRoot("secret.txt").c_str(), 0000);
 }
 
 // A GET request for `uri`. The uri must not contain escapes ("%20"), so path == uri up to '?'.
@@ -97,11 +124,80 @@ static void testMissingPathUsesTheCustomErrorPage()
     CHECK(response.getBody() == "<h1>Custom 404</h1>\n");
 }
 
+// True when the serialized response has exactly this header line.
+static bool hasHeaderLine(const HttpResponse& response, const std::string& line)
+{
+    return response.serialize().find("\r\n" + line + "\r\n") != std::string::npos;
+}
+
+// Asks the handler for the file `name` of the test site, with a location that has error pages.
+static HttpResponse getFile(const std::string& name)
+{
+    LocationConfig location;
+    const StaticFileHandler handler;
+
+    location.setRoot(ROOT_DIR);
+    location.setErrorPage(403, "/errors/403.html");
+    location.setErrorPage(404, "/errors/404.html");
+    return handler.handle(makeRequest("/" + name), makeRoute(location, inRoot(name)));
+}
+
+static void testServesAFile()
+{
+    const HttpResponse text = getFile("hello.txt");
+
+    CHECK(text.getStatus() == 200);
+    CHECK(text.getBody() == "hello\n");
+    CHECK(hasHeaderLine(text, "Content-Type: text/plain"));
+    CHECK(hasHeaderLine(text, "Content-Length: 6"));
+
+    const HttpResponse page = getFile("page.html");
+    CHECK(page.getStatus() == 200);
+    CHECK(page.getBody() == "<html><body>Hi</body></html>\n");
+    CHECK(hasHeaderLine(page, "Content-Type: text/html"));
+}
+
+static void testContentTypeComesFromTheExtension()
+{
+    CHECK(hasHeaderLine(getFile("UPPER.HTML"), "Content-Type: text/html"));          // letter case
+    CHECK(hasHeaderLine(getFile("image.png"), "Content-Type: image/png"));
+    CHECK(hasHeaderLine(getFile("noextension"), "Content-Type: application/octet-stream"));
+}
+
+static void testBinaryAndEmptyFiles()
+{
+    const HttpResponse image = getFile("image.png");
+
+    CHECK(image.getStatus() == 200);
+    CHECK(image.getBody() == binarySample());                       // not a byte lost or changed
+    CHECK(hasHeaderLine(image, "Content-Length: 256"));
+
+    const HttpResponse empty = getFile("empty.txt");
+    CHECK(empty.getStatus() == 200);                                // an empty file is not an error
+    CHECK(empty.getBody() == "");
+    CHECK(hasHeaderLine(empty, "Content-Length: 0"));
+}
+
+static void testUnreadableFileGives403()
+{
+    if (geteuid() == 0)                                             // root can read everything
+        return;
+    const HttpResponse response = getFile("secret.txt");
+
+    CHECK(response.getStatus() == 403);
+    CHECK(response.getBody() == "<h1>Custom 403</h1>\n");
+    CHECK(response.getBody().find("secret") == std::string::npos);  // the content never leaks
+}
+
 int main()
 {
     createTestFiles();
     testMissingPathGives404();
     testMissingPathUsesTheCustomErrorPage();
+    testServesAFile();
+    testContentTypeComesFromTheExtension();
+    testBinaryAndEmptyFiles();
+    testUnreadableFileGives403();
     removeTestFiles();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;
