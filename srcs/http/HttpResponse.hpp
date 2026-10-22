@@ -26,14 +26,19 @@ public:
     // Sets the body and its Content-Type header.
     void setBody(const std::string& body, const std::string& contentType);
     void setKeepAlive(bool keepAlive);
+    // The answer to a HEAD request: serialize() writes the headers, Content-Length included
+    // (the size the body would have), but not the body itself.
+    void setHeadOnly(bool headOnly);
 
     int                getStatus() const;
     const std::string& getBody() const;
     bool               isKeepAlive() const;
+    bool               isHeadOnly() const;
 
-    // Status line + headers + empty line + body. The headers that depend on the response
-    // itself are always written by us: Content-Length and Connection (a copy set by a
-    // handler is dropped). Date and Server are added unless a handler already set them.
+    // Status line + headers + empty line + body (no body for a head-only response). The
+    // headers that depend on the response itself are always written by us: Content-Length
+    // and Connection (a copy set by a handler is dropped). Date and Server are added unless
+    // a handler already set them.
     std::string serialize() const;
 
     // An HTTP date: formatDate(0) -> "Thu, 01 Jan 1970 00:00:00 GMT" (always UTC).
@@ -48,6 +53,7 @@ private:
     HeaderList  _headers;
     std::string _body;
     bool        _keepAlive;
+    bool        _headOnly;
 };
 
 #endif

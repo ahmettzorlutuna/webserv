@@ -152,6 +152,71 @@ static void testReasonPhrases()
     CHECK(response.serialize().compare(0, 20, "HTTP/1.1 299 Unknown") == 0);
 }
 
+static void testHeadOnlyResponse()
+{
+    HttpResponse response;
+
+    response.setStatus(200);
+    response.setBody("hello", "text/plain");
+    response.setHeader("Date", "Sun, 01 Jan 2023 00:00:00 GMT");   // fixed, so the text is exact
+    response.setKeepAlive(false);
+    CHECK(!response.isHeadOnly());                                  // a normal answer by default
+
+    response.setHeadOnly(true);
+    CHECK(response.isHeadOnly());
+    // The answer to a HEAD request: the same headers, Content-Length of the body that would
+    // have been sent, and nothing after the empty line.
+    CHECK(response.serialize() ==
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: text/plain\r\n"
+          "Date: Sun, 01 Jan 2023 00:00:00 GMT\r\n"
+          "Content-Length: 5\r\n"
+          "Server: webserv/1.0\r\n"
+          "Connection: close\r\n"
+          "\r\n");
+    CHECK(response.getBody() == "hello");                           // the body itself is kept
+
+    response.setHeadOnly(false);
+    CHECK(response.serialize().find("\r\n\r\nhello") != std::string::npos);
+}
+
+static void testHeadOnlyWithoutBodyOrWithAnErrorPage()
+{
+    HttpResponse empty;
+    HttpResponse notFound;
+
+    empty.setHeadOnly(true);
+    CHECK(countOf(empty.serialize(), "Content-Length: 0\r\n") == 1);
+    CHECK(empty.serialize().compare(empty.serialize().size() - 4, 4, "\r\n\r\n") == 0);
+
+    notFound.setStatus(404);
+    notFound.setBody("<h1>nope</h1>", "text/html");
+    notFound.setHeadOnly(true);
+    CHECK(notFound.serialize().compare(0, 24, "HTTP/1.1 404 Not Found\r\n") == 0);
+    CHECK(countOf(notFound.serialize(), "Content-Length: 13\r\n") == 1);
+    CHECK(notFound.serialize().find("nope") == std::string::npos);
+}
+
+static void testCopiesKeepTheHeadOnlyFlag()
+{
+    HttpResponse original;
+    HttpResponse assigned;
+
+    original.setBody("abc", "text/plain");
+    original.setHeadOnly(true);
+
+    const HttpResponse copy(original);
+    CHECK(copy.isHeadOnly());
+    CHECK(copy.serialize().find("abc") == std::string::npos);
+
+    assigned = original;
+    CHECK(assigned.isHeadOnly());
+    CHECK(assigned.serialize().find("abc") == std::string::npos);
+
+    assigned = HttpResponse();                      // assigning a normal one clears it again
+    CHECK(!assigned.isHeadOnly());
+}
+
 int main()
 {
     testFormatDate();
@@ -162,6 +227,9 @@ int main()
     testHeadersFromHandlersWeKeep();
     testBodies();
     testReasonPhrases();
+    testHeadOnlyResponse();
+    testHeadOnlyWithoutBodyOrWithAnErrorPage();
+    testCopiesKeepTheHeadOnlyFlag();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;
 }
