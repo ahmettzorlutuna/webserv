@@ -13,6 +13,10 @@ namespace FileUtils
     // The part before the last '/': "/a/b.py" -> "/a", "/b.py" -> "/", "b.py" -> ".".
     std::string getDirectory(const std::string& path);
 
+    // Puts a name after a directory with exactly one slash between them:
+    // ("docs", "a.txt") and ("docs/", "a.txt") both give "docs/a.txt".
+    std::string joinPath(const std::string& directory, const std::string& name);
+
     // The last ".xyz" of the file name, with the dot: "/a/b.tar.gz" -> ".gz".
     // Empty when there is none. A dot in a directory name ("/a.b/c") or at the start of the
     // name ("/a/.hidden") does not count. The letter case is kept.

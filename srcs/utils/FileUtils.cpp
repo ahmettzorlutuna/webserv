@@ -41,6 +41,15 @@ namespace FileUtils
         return path.substr(0, slashPos);
     }
 
+    std::string joinPath(const std::string& directory, const std::string& name)
+    {
+        if (directory.empty())
+            return name;
+        if (directory[directory.size() - 1] == '/')
+            return directory + name;
+        return directory + "/" + name;
+    }
+
     std::string getExtension(const std::string& path)
     {
         // Look for the dot in the file name only, never in a directory name.
