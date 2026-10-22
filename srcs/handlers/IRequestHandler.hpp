@@ -14,7 +14,8 @@ public:
     virtual ~IRequestHandler() {}
 
     // Always returns a complete response, an error page included: a handler never fails
-    // silently and never lets an exception go.
+    // silently. Only running out of memory (std::bad_alloc) can still get through, and the
+    // caller has to catch it.
     virtual HttpResponse handle(const HttpRequest& request, const RouteResult& route) const = 0;
 };
 

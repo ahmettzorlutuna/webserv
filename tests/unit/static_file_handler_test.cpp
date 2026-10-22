@@ -37,7 +37,14 @@ static const char* const TEST_FILES[] =
 static const char* const TEST_DIRS[] =
 {
     "index_dir/index.html", "index_dir", "docs", "plain", "htm_only", "both", "my dir",
-    "locked", "errors"
+    "locked", "listing/sub", "listing", "emptydir", "noaccess", "errors"
+};
+
+// The names in the directory listing test. They are odd on purpose: each one needs one of the
+// two protections (HTML escaping in the text, %XX in the address).
+static const char* const LISTING_FILES[] =
+{
+    "a.txt", "b.txt", ".hidden", "hash#.txt", "q?.txt", "space name.txt", "weird <&\".txt"
 };
 
 // Every byte value, including '\0', "\r\n" and bytes above 127.
@@ -54,6 +61,8 @@ static void removeTestFiles()
 {
     for (size_t i = 0; i < sizeof(TEST_FILES) / sizeof(TEST_FILES[0]); ++i)
         std::remove(inRoot(TEST_FILES[i]).c_str());
+    for (size_t i = 0; i < sizeof(LISTING_FILES) / sizeof(LISTING_FILES[0]); ++i)
+        std::remove(inRoot(std::string("listing/") + LISTING_FILES[i]).c_str());
     for (size_t i = 0; i < sizeof(TEST_DIRS) / sizeof(TEST_DIRS[0]); ++i)
         rmdir(inRoot(TEST_DIRS[i]).c_str());
     rmdir(ROOT_DIR);
@@ -74,6 +83,9 @@ static void createTestFiles()
     FileUtils::writeFile(inRoot("both/index.htm"), "<h1>htm loses</h1>");
     FileUtils::writeFile(inRoot("locked/index.html"), "locked content");
     chmod(inRoot("locked/index.html").c_str(), 0000);
+    for (size_t i = 0; i < sizeof(LISTING_FILES) / sizeof(LISTING_FILES[0]); ++i)
+        FileUtils::writeFile(inRoot(std::string("listing/") + LISTING_FILES[i]), "x");
+    chmod(inRoot("noaccess").c_str(), 0000);
     FileUtils::writeFile(inRoot("errors/403.html"), "<h1>Custom 403</h1>\n");
     FileUtils::writeFile(inRoot("hello.txt"), "hello\n");
     FileUtils::writeFile(inRoot("page.html"), "<html><body>Hi</body></html>\n");
@@ -211,7 +223,7 @@ static void testUnreadableFileGives403()
 // A GET for a directory. `uri` is the raw request target, `decodedPath` what the parser made
 // of it, `fsPath` what the Router made of that. The location knows index.html and index.htm.
 static HttpResponse getDirectory(const std::string& uri, const std::string& decodedPath,
-                                 const std::string& fsPath)
+                                 const std::string& fsPath, bool autoindex = false)
 {
     LocationConfig location;
     std::vector<std::string> indexFiles;
@@ -222,6 +234,7 @@ static HttpResponse getDirectory(const std::string& uri, const std::string& deco
     indexFiles.push_back("index.htm");
     location.setRoot(ROOT_DIR);
     location.setIndexFiles(indexFiles);
+    location.setAutoindex(autoindex);
     location.setErrorPage(403, "/errors/403.html");
     request.setPath(decodedPath);
     return handler.handle(request, makeRoute(location, fsPath));
@@ -281,6 +294,83 @@ static void testDirectoryWithoutIndexFileIs403()
     }
 }
 
+// True when every snippet is in `text`, one after the other in the given order.
+static bool appearInOrder(const std::string& text, const std::vector<std::string>& snippets)
+{
+    std::string::size_type pos = 0;
+
+    for (size_t i = 0; i < snippets.size(); ++i)
+    {
+        pos = text.find(snippets[i], pos);
+        if (pos == std::string::npos)
+            return false;
+        pos += snippets[i].size();
+    }
+    return true;
+}
+
+static void testListingShowsTheEntries()
+{
+    const HttpResponse response = getDirectory("/listing/", "/listing/", inRoot("listing/"), true);
+    const std::string& page = response.getBody();
+    std::vector<std::string> expected;
+
+    CHECK(response.getStatus() == 200);
+    CHECK(response.serialize().find("\r\nContent-Type: text/html\r\n") != std::string::npos);
+    CHECK(page.find("<title>Index of /listing/</title>") != std::string::npos);
+    CHECK(page.find("<h1>Index of /listing/</h1>") != std::string::npos);
+
+    // The parent link first, then the names in sorted order; a directory ends with a slash.
+    expected.push_back("<a href=\"../\">../</a>");
+    expected.push_back("<a href=\"a.txt\">a.txt</a>");
+    expected.push_back("<a href=\"b.txt\">b.txt</a>");
+    expected.push_back("<a href=\"hash%23.txt\">hash#.txt</a>");
+    expected.push_back("<a href=\"q%3F.txt\">q?.txt</a>");
+    expected.push_back("<a href=\"space%20name.txt\">space name.txt</a>");
+    expected.push_back("<a href=\"sub/\">sub/</a>");
+    CHECK(appearInOrder(page, expected));
+    CHECK(page.find(".hidden") == std::string::npos);               // dot files stay hidden
+}
+
+static void testListingProtectsTheNames()
+{
+    const std::string page = getDirectory("/listing/", "/listing/", inRoot("listing/"), true)
+                                  .getBody();
+
+    // The odd file name  weird <&".txt  is escaped for the text and encoded for the address.
+    CHECK(page.find("<a href=\"weird%20%3C%26%22.txt\">weird &lt;&amp;&quot;.txt</a>")
+          != std::string::npos);
+    CHECK(page.find("weird <") == std::string::npos);               // never raw in the page
+
+    // The path in the title comes from the request, so it is escaped too.
+    const std::string title = getDirectory("/%3Cb%3E/", "/<b>/", inRoot("listing/"), true)
+                                   .getBody();
+    CHECK(title.find("<title>Index of /&lt;b&gt;/</title>") != std::string::npos);
+    CHECK(title.find("<b>") == std::string::npos);
+}
+
+static void testListingEdgeCases()
+{
+    // The root of the site has no parent to link to.
+    const std::string root = getDirectory("/", "/", inRoot("emptydir/"), true).getBody();
+    CHECK(root.find("<a href=") == std::string::npos);
+    CHECK(root.find("Index of /") != std::string::npos);
+
+    // An empty directory still lists: just the parent link.
+    const HttpResponse empty = getDirectory("/emptydir/", "/emptydir/", inRoot("emptydir/"), true);
+    CHECK(empty.getStatus() == 200);
+    CHECK(empty.getBody().find("<a href=\"../\">../</a>") != std::string::npos);
+
+    // An index file wins over the listing.
+    CHECK(getDirectory("/docs/", "/docs/", inRoot("docs/"), true).getBody() == "<h1>docs</h1>");
+    // Without autoindex the same directory stays forbidden.
+    CHECK(getDirectory("/listing/", "/listing/", inRoot("listing/"), false).getStatus() == 403);
+
+    if (geteuid() != 0)                                             // root can open everything
+        CHECK(getDirectory("/noaccess/", "/noaccess/", inRoot("noaccess/"), true).getStatus()
+              == 403);
+}
+
 static void testMissingLocationIsAnInternalError()
 {
     const StaticFileHandler handler;
@@ -302,6 +392,9 @@ int main()
     testDirectoryWithoutSlashRedirects();
     testDirectoryServesItsIndexFile();
     testDirectoryWithoutIndexFileIs403();
+    testListingShowsTheEntries();
+    testListingProtectsTheNames();
+    testListingEdgeCases();
     testMissingLocationIsAnInternalError();
     removeTestFiles();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;

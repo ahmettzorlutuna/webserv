@@ -1,5 +1,6 @@
 #include "handlers/StaticFileHandler.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -8,9 +9,20 @@
 #include "http/ErrorPages.hpp"
 #include "http/MimeTypes.hpp"
 #include "utils/FileUtils.hpp"
+#include "utils/StringUtils.hpp"
 
 namespace
 {
+    // One line of the listing, like  <a href="images/">images/</a>. The name goes into the
+    // address percent-encoded and into the text HTML-escaped; a directory ends with a slash.
+    std::string listingLine(const std::string& name, bool isDirectory)
+    {
+        const std::string suffix = isDirectory ? "/" : "";
+
+        return "<a href=\"" + StringUtils::percentEncode(name) + suffix + "\">"
+             + StringUtils::htmlEscape(name + suffix) + "</a>\n";
+    }
+
     // "/docs" -> "/docs/", "/my%20dir?x=1" -> "/my%20dir/?x=1". The raw form of the request
     // target is used, not the decoded path: a Location header must stay a valid URL.
     HttpResponse redirectToDirectory(const HttpRequest& request)
@@ -78,10 +90,39 @@ HttpResponse StaticFileHandler::serveDirectory(const HttpRequest& request,
         if (FileUtils::isRegularFile(candidate))
             return serveFile(candidate, route.location);
     }
-    // TODO(phase 2, http): the directory listing when autoindex is on.
     if (route.location->isAutoindexOn())
-        return ErrorPages::build(501, route.location);
+        return serveListing(request, route);
     return ErrorPages::build(403, route.location);
+}
+
+HttpResponse StaticFileHandler::serveListing(const HttpRequest& request,
+                                             const RouteResult& route) const
+{
+    std::vector<std::string> names;
+    HttpResponse response;
+
+    if (!FileUtils::listDirectory(route.fsPath, names))
+        return ErrorPages::build(403, route.location);
+    std::sort(names.begin(), names.end());          // readdir() gives no useful order
+
+    // The path comes from the request: it is escaped like every other name.
+    const std::string title = "Index of " + StringUtils::htmlEscape(request.getPath());
+    std::string page = "<html>\n<head><title>" + title + "</title></head>\n"
+                       "<body>\n<h1>" + title + "</h1><hr><pre>";
+
+    if (request.getPath() != "/")                   // the root of the site has no parent
+        page += "<a href=\"../\">../</a>\n";
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        if (names[i][0] == '.')                     // .git, .env, ...: not for the public
+            continue;
+        const std::string fullPath = FileUtils::joinPath(route.fsPath, names[i]);
+        page += listingLine(names[i], FileUtils::isDirectory(fullPath));
+    }
+    page += "</pre><hr></body>\n</html>\n";
+    response.setStatus(200);
+    response.setBody(page, "text/html");
+    return response;
 }
 
 HttpResponse StaticFileHandler::handle(const HttpRequest& request, const RouteResult& route) const
