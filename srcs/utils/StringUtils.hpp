@@ -26,6 +26,14 @@ namespace StringUtils
     // Splits on `delimiter` and skips empty parts: split("a,,b", ',') -> {"a", "b"}.
     std::vector<std::string> split(const std::string& str, char delimiter);
 
+    // Writes & < > " ' as the HTML entities &amp; &lt; &gt; &quot; &#39; so that a text from
+    // outside can be put in a page (as text or in an attribute) without becoming markup.
+    std::string htmlEscape(const std::string& text);
+
+    // Writes every byte except letters, digits and - . _ ~ as %XX (upper-case hex) so that a
+    // name can be put in a URL: "a b#1" -> "a%20b%231", a UTF-8 letter -> one %XX per byte.
+    std::string percentEncode(const std::string& text);
+
     // Parses a non-negative decimal number such as "8080".
     // Returns false for empty input, any non-digit character or overflow.
     bool parseNumber(const std::string& str, size_t& result);

@@ -55,6 +55,48 @@ namespace StringUtils
         return true;
     }
 
+    std::string htmlEscape(const std::string& text)
+    {
+        std::string result;
+
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            switch (text[i])
+            {
+                case '&':  result += "&amp;";  break;
+                case '<':  result += "&lt;";   break;
+                case '>':  result += "&gt;";   break;
+                case '"':  result += "&quot;"; break;
+                case '\'': result += "&#39;";  break;
+                default:   result += text[i];
+            }
+        }
+        return result;
+    }
+
+    std::string percentEncode(const std::string& text)
+    {
+        const char* const hexDigits = "0123456789ABCDEF";
+        std::string result;
+
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            const unsigned char byte = static_cast<unsigned char>(text[i]);
+            const bool isPlain = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+                              || (byte >= '0' && byte <= '9')
+                              || byte == '-' || byte == '.' || byte == '_' || byte == '~';
+            if (isPlain)
+            {
+                result += text[i];
+                continue;
+            }
+            result += '%';
+            result += hexDigits[byte >> 4];
+            result += hexDigits[byte & 0x0f];
+        }
+        return result;
+    }
+
     int hexDigitValue(char c)
     {
         if (c >= '0' && c <= '9')
