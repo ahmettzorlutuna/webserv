@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "check.hpp"
 #include "config/LocationConfig.hpp"
@@ -27,7 +28,16 @@ static std::string inRoot(const std::string& name)
 static const char* const TEST_FILES[] =
 {
     "errors/404.html", "errors/403.html", "hello.txt", "page.html", "UPPER.HTML",
-    "image.png", "empty.txt", "noextension", "secret.txt"
+    "image.png", "empty.txt", "noextension", "secret.txt", "index.html",
+    "docs/index.html", "htm_only/index.htm", "both/index.html", "both/index.htm",
+    "locked/index.html"
+};
+
+// Every directory, the deepest first, so that removing them is one loop too.
+static const char* const TEST_DIRS[] =
+{
+    "index_dir/index.html", "index_dir", "docs", "plain", "htm_only", "both", "my dir",
+    "locked", "errors"
 };
 
 // Every byte value, including '\0', "\r\n" and bytes above 127.
@@ -44,7 +54,8 @@ static void removeTestFiles()
 {
     for (size_t i = 0; i < sizeof(TEST_FILES) / sizeof(TEST_FILES[0]); ++i)
         std::remove(inRoot(TEST_FILES[i]).c_str());
-    rmdir(inRoot("errors").c_str());
+    for (size_t i = 0; i < sizeof(TEST_DIRS) / sizeof(TEST_DIRS[0]); ++i)
+        rmdir(inRoot(TEST_DIRS[i]).c_str());
     rmdir(ROOT_DIR);
 }
 
@@ -53,8 +64,16 @@ static void createTestFiles()
     removeTestFiles();                      // a crashed earlier run may have left files behind
     mkdir("obj", 0755);
     mkdir(ROOT_DIR, 0755);
-    mkdir(inRoot("errors").c_str(), 0755);
+    for (size_t i = sizeof(TEST_DIRS) / sizeof(TEST_DIRS[0]); i > 0; --i)    // the outer one first
+        mkdir(inRoot(TEST_DIRS[i - 1]).c_str(), 0755);
     FileUtils::writeFile(inRoot("errors/404.html"), "<h1>Custom 404</h1>\n");
+    FileUtils::writeFile(inRoot("index.html"), "<h1>root</h1>");
+    FileUtils::writeFile(inRoot("docs/index.html"), "<h1>docs</h1>");
+    FileUtils::writeFile(inRoot("htm_only/index.htm"), "<h1>htm</h1>");
+    FileUtils::writeFile(inRoot("both/index.html"), "<h1>html wins</h1>");
+    FileUtils::writeFile(inRoot("both/index.htm"), "<h1>htm loses</h1>");
+    FileUtils::writeFile(inRoot("locked/index.html"), "locked content");
+    chmod(inRoot("locked/index.html").c_str(), 0000);
     FileUtils::writeFile(inRoot("errors/403.html"), "<h1>Custom 403</h1>\n");
     FileUtils::writeFile(inRoot("hello.txt"), "hello\n");
     FileUtils::writeFile(inRoot("page.html"), "<html><body>Hi</body></html>\n");
@@ -189,6 +208,88 @@ static void testUnreadableFileGives403()
     CHECK(response.getBody().find("secret") == std::string::npos);  // the content never leaks
 }
 
+// A GET for a directory. `uri` is the raw request target, `decodedPath` what the parser made
+// of it, `fsPath` what the Router made of that. The location knows index.html and index.htm.
+static HttpResponse getDirectory(const std::string& uri, const std::string& decodedPath,
+                                 const std::string& fsPath)
+{
+    LocationConfig location;
+    std::vector<std::string> indexFiles;
+    const StaticFileHandler handler;
+    HttpRequest request = makeRequest(uri);
+
+    indexFiles.push_back("index.html");
+    indexFiles.push_back("index.htm");
+    location.setRoot(ROOT_DIR);
+    location.setIndexFiles(indexFiles);
+    location.setErrorPage(403, "/errors/403.html");
+    request.setPath(decodedPath);
+    return handler.handle(request, makeRoute(location, fsPath));
+}
+
+static void testDirectoryWithoutSlashRedirects()
+{
+    const HttpResponse response = getDirectory("/docs", "/docs", inRoot("docs"));
+
+    CHECK(response.getStatus() == 301);
+    CHECK(hasHeaderLine(response, "Location: /docs/"));
+    CHECK(hasHeaderLine(response, "Content-Type: text/html"));
+    CHECK(response.getBody().find("301 Moved Permanently") != std::string::npos);
+
+    // The Location keeps the raw form: "%20" stays "%20" ...
+    CHECK(hasHeaderLine(getDirectory("/my%20dir", "/my dir", inRoot("my dir")),
+                        "Location: /my%20dir/"));
+    // ... and the query string comes along untouched.
+    CHECK(hasHeaderLine(getDirectory("/docs?x=1&y=%20", "/docs", inRoot("docs")),
+                        "Location: /docs/?x=1&y=%20"));
+    CHECK(getDirectory("/docs?x=1", "/docs", inRoot("docs")).getStatus() == 301);
+}
+
+static void testDirectoryServesItsIndexFile()
+{
+    const HttpResponse docs = getDirectory("/docs/", "/docs/", inRoot("docs/"));
+
+    CHECK(docs.getStatus() == 200);
+    CHECK(docs.getBody() == "<h1>docs</h1>");
+    CHECK(hasHeaderLine(docs, "Content-Type: text/html"));
+
+    // A path with or without the final slash finds the same index file.
+    CHECK(getDirectory("/docs/", "/docs/", inRoot("docs")).getBody() == "<h1>docs</h1>");
+    // The root of the site.
+    CHECK(getDirectory("/", "/", std::string(ROOT_DIR) + "/").getBody() == "<h1>root</h1>");
+    // Only index.htm exists: the second name of the list is tried.
+    CHECK(getDirectory("/htm_only/", "/htm_only/", inRoot("htm_only/")).getBody() == "<h1>htm</h1>");
+    // Both exist: the first name of the list wins.
+    CHECK(getDirectory("/both/", "/both/", inRoot("both/")).getBody() == "<h1>html wins</h1>");
+}
+
+static void testDirectoryWithoutIndexFileIs403()
+{
+    HttpResponse plain = getDirectory("/plain/", "/plain/", inRoot("plain/"));
+
+    CHECK(plain.getStatus() == 403);
+    CHECK(plain.getBody() == "<h1>Custom 403</h1>\n");
+
+    // "index.html" exists, but it is a directory, not a file.
+    CHECK(getDirectory("/index_dir/", "/index_dir/", inRoot("index_dir/")).getStatus() == 403);
+
+    if (geteuid() != 0)                                             // root can read everything
+    {
+        HttpResponse locked = getDirectory("/locked/", "/locked/", inRoot("locked/"));
+        CHECK(locked.getStatus() == 403);
+        CHECK(locked.getBody().find("locked content") == std::string::npos);
+    }
+}
+
+static void testMissingLocationIsAnInternalError()
+{
+    const StaticFileHandler handler;
+    RouteResult route;                                   // a Router always sets the location
+
+    route.fsPath = inRoot("hello.txt");
+    CHECK(handler.handle(makeRequest("/hello.txt"), route).getStatus() == 500);
+}
+
 int main()
 {
     createTestFiles();
@@ -198,6 +299,10 @@ int main()
     testContentTypeComesFromTheExtension();
     testBinaryAndEmptyFiles();
     testUnreadableFileGives403();
+    testDirectoryWithoutSlashRedirects();
+    testDirectoryServesItsIndexFile();
+    testDirectoryWithoutIndexFileIs403();
+    testMissingLocationIsAnInternalError();
     removeTestFiles();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;

@@ -19,6 +19,10 @@ private:
     // The file itself: 200 with its content and a Content-Type chosen from the extension.
     // 403 when it is not an ordinary file or cannot be read, 500 when reading it fails.
     HttpResponse serveFile(const std::string& path, const LocationConfig* location) const;
+
+    // A directory: 301 to the address with a final slash, else its index file, else 403
+    // (a directory listing when the location has autoindex on).
+    HttpResponse serveDirectory(const HttpRequest& request, const RouteResult& route) const;
 };
 
 #endif
