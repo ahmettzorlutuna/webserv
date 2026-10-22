@@ -5,6 +5,7 @@
 
 #include "cgi/CgiRequest.hpp"
 #include "config/LocationConfig.hpp"
+#include "handlers/StaticFileHandler.hpp"
 #include "http/ConnectionInfo.hpp"
 #include "http/HttpRequest.hpp"
 #include "http/HttpResponse.hpp"
@@ -39,6 +40,13 @@ public:
     // Turns the raw CGI output (headers, empty line, body) into a response;
     // 502 when the output is empty or invalid.
     HttpResponse fromCgiOutput(const std::string& rawOutput) const;
+
+private:
+    // The answer without the HEAD rule: redirect, 405 or a handler, in that order.
+    HttpResponse respond(const HttpRequest& request, const RouteResult& route) const;
+
+    // The handlers are stateless, so copying a dispatcher has nothing to copy for them.
+    StaticFileHandler _staticFileHandler;
 };
 
 #endif
