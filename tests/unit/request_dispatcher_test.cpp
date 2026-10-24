@@ -2,6 +2,10 @@
 //   make && c++ -Wall -Wextra -Werror -std=c++98 -I srcs -I tests/unit
 //       tests/unit/request_dispatcher_test.cpp $(ls srcs/*/*.cpp)
 //       -o obj/request_dispatcher_test && ./obj/request_dispatcher_test
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -9,6 +13,86 @@
 #include "config/LocationConfig.hpp"
 #include "http/ErrorPages.hpp"
 #include "http/RequestDispatcher.hpp"
+#include "utils/FileUtils.hpp"
+
+// The site below is built in a scratch directory under obj/ (which is not committed).
+static const char* const ROOT_DIR = "obj/request_dispatcher_test_tmp";
+
+static std::string inRoot(const std::string& name)
+{
+    return std::string(ROOT_DIR) + "/" + name;
+}
+
+static void removeTestFiles()
+{
+    std::remove(inRoot("hello.txt").c_str());
+    std::remove(inRoot("docs/index.html").c_str());
+    rmdir(inRoot("docs").c_str());
+    rmdir(ROOT_DIR);
+}
+
+static void createTestFiles()
+{
+    removeTestFiles();                      // a crashed earlier run may have left files behind
+    mkdir("obj", 0755);
+    mkdir(ROOT_DIR, 0755);
+    mkdir(inRoot("docs").c_str(), 0755);
+    FileUtils::writeFile(inRoot("hello.txt"), "hello\n");
+    FileUtils::writeFile(inRoot("docs/index.html"), "<h1>docs</h1>");
+}
+
+// A request for `uri` (without escapes, so that path == uri up to '?').
+static HttpRequest makeRequest(const std::string& method, const std::string& uri)
+{
+    HttpRequest request;
+    const std::string::size_type questionPos = uri.find('?');
+
+    request.setMethod(method);
+    request.setUri(uri);
+    request.setPath(uri.substr(0, questionPos));
+    request.setQuery(questionPos == std::string::npos ? "" : uri.substr(questionPos + 1));
+    request.setVersion("HTTP/1.1");
+    return request;
+}
+
+static RouteResult makeRoute(const LocationConfig* location, const std::string& fsPath)
+{
+    RouteResult route;
+
+    route.location = location;
+    route.fsPath = fsPath;
+    return route;
+}
+
+// A location that allows exactly these methods and serves the test site.
+static LocationConfig siteAllowing(const std::string& first, const std::string& second = "",
+                                   const std::string& third = "")
+{
+    LocationConfig location;
+    std::vector<std::string> methods(1, first);
+
+    if (!second.empty())
+        methods.push_back(second);
+    if (!third.empty())
+        methods.push_back(third);
+    location.setRoot(ROOT_DIR);
+    location.setAllowedMethods(methods);
+    return location;
+}
+
+static DispatchResult dispatchTo(const LocationConfig& location, const std::string& method,
+                                 const std::string& uri, const std::string& fsPath)
+{
+    const RequestDispatcher dispatcher;
+
+    return dispatcher.dispatch(makeRequest(method, uri), makeRoute(&location, fsPath),
+                               ConnectionInfo());
+}
+
+static bool hasHeaderLine(const HttpResponse& response, const std::string& line)
+{
+    return response.serialize().find("\r\n" + line + "\r\n") != std::string::npos;
+}
 
 // makeError() is only a front door to ErrorPages: both must give the same answer.
 static void testMakeErrorUsesErrorPages()
@@ -29,9 +113,117 @@ static void testMakeErrorUsesErrorPages()
     CHECK(notAllowed.getBody() == ErrorPages::build(405, &location).getBody());
 }
 
+static void testGetServesTheStaticSite()
+{
+    const LocationConfig location = siteAllowing("GET");
+
+    const DispatchResult file = dispatchTo(location, "GET", "/hello.txt", inRoot("hello.txt"));
+    CHECK(!file.startCgi);
+    CHECK(file.response.getStatus() == 200);
+    CHECK(file.response.getBody() == "hello\n");
+    CHECK(!file.response.isHeadOnly());
+
+    CHECK(dispatchTo(location, "GET", "/nope.txt", inRoot("nope.txt")).response.getStatus() == 404);
+    CHECK(dispatchTo(location, "GET", "/docs", inRoot("docs")).response.getStatus() == 301);
+    CHECK(dispatchTo(location, "GET", "/docs/", inRoot("docs/")).response.getBody()
+          == "<h1>docs</h1>");
+}
+
+static void testHeadIsAGetWithoutBody()
+{
+    const LocationConfig location = siteAllowing("GET");   // GET brings HEAD with it
+
+    const DispatchResult file = dispatchTo(location, "HEAD", "/hello.txt", inRoot("hello.txt"));
+    CHECK(file.response.getStatus() == 200);
+    CHECK(file.response.isHeadOnly());
+    CHECK(hasHeaderLine(file.response, "Content-Length: 6"));        // the size it would have
+    CHECK(file.response.serialize().find("hello") == std::string::npos);
+
+    // The same for every kind of answer: an error, a redirect, a 405.
+    CHECK(dispatchTo(location, "HEAD", "/nope.txt", inRoot("nope.txt")).response.isHeadOnly());
+    CHECK(dispatchTo(location, "HEAD", "/nope.txt", inRoot("nope.txt")).response.getStatus() == 404);
+    CHECK(dispatchTo(location, "HEAD", "/docs", inRoot("docs")).response.isHeadOnly());
+    CHECK(dispatchTo(location, "HEAD", "/docs", inRoot("docs")).response.getStatus() == 301);
+
+    const LocationConfig postOnly = siteAllowing("POST");
+    const DispatchResult refused = dispatchTo(postOnly, "HEAD", "/hello.txt", inRoot("hello.txt"));
+    CHECK(refused.response.getStatus() == 405);
+    CHECK(refused.response.isHeadOnly());
+}
+
+static void testMethodsThatAreNotAllowed()
+{
+    const LocationConfig location = siteAllowing("GET");
+
+    const DispatchResult post = dispatchTo(location, "POST", "/hello.txt", inRoot("hello.txt"));
+    CHECK(post.response.getStatus() == 405);
+    CHECK(hasHeaderLine(post.response, "Allow: GET, HEAD"));
+    CHECK(!post.startCgi);
+
+    CHECK(dispatchTo(location, "DELETE", "/hello.txt", inRoot("hello.txt")).response.getStatus()
+          == 405);
+    // A GET to a location that only takes POST is refused too.
+    const LocationConfig postOnly = siteAllowing("POST");
+    const DispatchResult get = dispatchTo(postOnly, "GET", "/hello.txt", inRoot("hello.txt"));
+    CHECK(get.response.getStatus() == 405);
+    CHECK(hasHeaderLine(get.response, "Allow: POST"));
+}
+
+static void testPostAndDeleteAreNotImplementedYet()
+{
+    const LocationConfig location = siteAllowing("GET", "POST", "DELETE");
+
+    CHECK(dispatchTo(location, "POST", "/hello.txt", inRoot("hello.txt")).response.getStatus()
+          == 501);
+    CHECK(dispatchTo(location, "DELETE", "/hello.txt", inRoot("hello.txt")).response.getStatus()
+          == 501);
+}
+
+static void testRedirects()
+{
+    LocationConfig moved = siteAllowing("GET");
+    moved.setReturn(301, "/");
+
+    const DispatchResult same = dispatchTo(moved, "GET", "/old-page", inRoot("old-page"));
+    CHECK(same.response.getStatus() == 301);
+    CHECK(hasHeaderLine(same.response, "Location: /"));
+    CHECK(same.response.getBody().find("301 Moved Permanently") != std::string::npos);
+    CHECK(!same.startCgi);
+
+    // The redirect comes before the method check, and before the file system is asked.
+    CHECK(dispatchTo(moved, "POST", "/old-page", inRoot("old-page")).response.getStatus() == 301);
+    CHECK(dispatchTo(moved, "GET", "/hello.txt", inRoot("hello.txt")).response.getStatus() == 301);
+
+    LocationConfig elsewhere = siteAllowing("GET");
+    elsewhere.setReturn(302, "http://example.com/x?a=1");
+    const DispatchResult found = dispatchTo(elsewhere, "GET", "/go", inRoot("go"));
+    CHECK(found.response.getStatus() == 302);
+    CHECK(hasHeaderLine(found.response, "Location: http://example.com/x?a=1"));
+    CHECK(found.response.getBody().find("302 Found") != std::string::npos);
+}
+
+static void testMissingLocationIsAnInternalError()
+{
+    const RequestDispatcher dispatcher;
+    const DispatchResult result = dispatcher.dispatch(makeRequest("GET", "/x"),
+                                                      makeRoute(NULL, inRoot("hello.txt")),
+                                                      ConnectionInfo());
+
+    CHECK(result.response.getStatus() == 500);
+    CHECK(!result.startCgi);
+}
+
 int main()
 {
+    createTestFiles();
     testMakeErrorUsesErrorPages();
+    testGetServesTheStaticSite();
+    testHeadIsAGetWithoutBody();
+    testMethodsThatAreNotAllowed();
+    testPostAndDeleteAreNotImplementedYet();
+    testRedirects();
+    testMissingLocationIsAnInternalError();
+    removeTestFiles();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;
 }

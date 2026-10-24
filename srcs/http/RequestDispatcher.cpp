@@ -28,16 +28,48 @@ RequestDispatcher::~RequestDispatcher()
 {
 }
 
+namespace
+{
+    // The answer of a `return` directive: its status, a Location header and the small page
+    // nginx shows. The default page is used on purpose, not an error_page of the location.
+    HttpResponse makeRedirect(const LocationConfig& location)
+    {
+        HttpResponse response = ErrorPages::build(location.getReturnCode(), NULL);
+
+        response.setHeader("Location", location.getReturnTarget());
+        return response;
+    }
+}
+
+HttpResponse RequestDispatcher::respond(const HttpRequest& request, const RouteResult& route) const
+{
+    const LocationConfig* location = route.location;
+    const std::string& method = request.getMethod();
+
+    // A Router always finds a location; a missing one is our own mistake, not the client's.
+    if (location == NULL)
+        return makeError(500, NULL);
+    if (location->getReturnCode() != 0)
+        return makeRedirect(*location);
+    if (!location->isMethodAllowed(method))
+        return makeError(405, location);
+    // TODO(phase 3, http): run a CGI script when the extension asks for it.
+    if (method == "GET" || method == "HEAD")
+        return _staticFileHandler.handle(request, route);
+    // TODO(phase 3, http): POST (UploadHandler) and DELETE (DeleteHandler).
+    return makeError(501, location);
+}
+
 DispatchResult RequestDispatcher::dispatch(const HttpRequest& request, const RouteResult& route,
                                            const ConnectionInfo& connection) const
 {
-    // TODO(phase 2-3, http): decide in this order:
-    //   return (redirect) -> allow_methods (405 + Allow) -> CGI by extension
-    //   -> GET / POST / DELETE handlers.
-    (void)request;
-    (void)connection;
     DispatchResult result;
-    result.response = makeError(501, route.location);
+
+    (void)connection;                       // the CGI environment will need it
+    result.response = respond(request, route);
+    // The answer to HEAD never has a body, whatever made it: a file, an error, a redirect.
+    if (request.getMethod() == "HEAD")
+        result.response.setHeadOnly(true);
     return result;
 }
 

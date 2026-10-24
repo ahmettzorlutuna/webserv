@@ -154,6 +154,17 @@ static void testGetExtension()
     CHECK(FileUtils::getExtension("/a/B.PY") == ".PY");            // the case is kept
 }
 
+static void testJoinPath()
+{
+    CHECK(FileUtils::joinPath("docs", "index.html") == "docs/index.html");
+    CHECK(FileUtils::joinPath("docs/", "index.html") == "docs/index.html");      // no double slash
+    CHECK(FileUtils::joinPath("./www/main", "a.txt") == "./www/main/a.txt");
+    CHECK(FileUtils::joinPath("/", "a.txt") == "/a.txt");
+    CHECK(FileUtils::joinPath("/a/b", "c") == "/a/b/c");
+    CHECK(FileUtils::joinPath("", "a.txt") == "a.txt");                          // nothing to join to
+    CHECK(FileUtils::joinPath("docs", "") == "docs/");
+}
+
 // Every byte value, including '\0', "\r\n" and bytes above 127, twice over.
 static std::string binarySample()
 {
@@ -255,6 +266,7 @@ int main()
     testGetBasename();
     testGetDirectory();
     testGetExtension();
+    testJoinPath();
     createTestFiles();
     testExists();
     testIsDirectory();

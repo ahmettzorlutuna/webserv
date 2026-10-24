@@ -77,11 +77,44 @@ static void testParseHexInvalid()
     CHECK(value == 99);
 }
 
+static void testHtmlEscape()
+{
+    CHECK(StringUtils::htmlEscape("") == "");
+    CHECK(StringUtils::htmlEscape("plain text 123") == "plain text 123");
+    CHECK(StringUtils::htmlEscape("a&b") == "a&amp;b");
+    CHECK(StringUtils::htmlEscape("<b>") == "&lt;b&gt;");
+    CHECK(StringUtils::htmlEscape("say \"hi\"") == "say &quot;hi&quot;");
+    CHECK(StringUtils::htmlEscape("it's") == "it&#39;s");
+    CHECK(StringUtils::htmlEscape("<script>alert(\"x\")</script>")
+          == "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
+    // One pass only: the "&" of an escape is not escaped again.
+    CHECK(StringUtils::htmlEscape("&lt;") == "&amp;lt;");
+    // UTF-8 bytes are not special in HTML.
+    CHECK(StringUtils::htmlEscape("caf\xc3\xa9") == "caf\xc3\xa9");
+}
+
+static void testPercentEncode()
+{
+    CHECK(StringUtils::percentEncode("") == "");
+    CHECK(StringUtils::percentEncode("file.txt") == "file.txt");
+    CHECK(StringUtils::percentEncode("AZaz09-._~") == "AZaz09-._~");        // never encoded
+    CHECK(StringUtils::percentEncode("a b") == "a%20b");
+    CHECK(StringUtils::percentEncode("#?&=+/%") == "%23%3F%26%3D%2B%2F%25");
+    CHECK(StringUtils::percentEncode("file name (1).txt") == "file%20name%20%281%29.txt");
+    CHECK(StringUtils::percentEncode("<\">") == "%3C%22%3E");
+    CHECK(StringUtils::percentEncode("caf\xc3\xa9") == "caf%C3%A9");          // every UTF-8 byte
+    CHECK(StringUtils::percentEncode(std::string(1, '\0')) == "%00");
+    CHECK(StringUtils::percentEncode("a\nb") == "a%0Ab");
+    CHECK(StringUtils::percentEncode("\x7f") == "%7F");
+}
+
 int main()
 {
     testHexDigitValue();
     testParseHexValid();
     testParseHexInvalid();
+    testHtmlEscape();
+    testPercentEncode();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;
 }

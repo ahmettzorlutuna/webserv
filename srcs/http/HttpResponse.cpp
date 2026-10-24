@@ -6,7 +6,7 @@
 #include "utils/StringUtils.hpp"
 
 HttpResponse::HttpResponse()
-    : _status(200), _headers(), _body(), _keepAlive(false)
+    : _status(200), _headers(), _body(), _keepAlive(false), _headOnly(false)
 {
 }
 
@@ -14,7 +14,8 @@ HttpResponse::HttpResponse(const HttpResponse& other)
     : _status(other._status),
       _headers(other._headers),
       _body(other._body),
-      _keepAlive(other._keepAlive)
+      _keepAlive(other._keepAlive),
+      _headOnly(other._headOnly)
 {
 }
 
@@ -26,6 +27,7 @@ HttpResponse& HttpResponse::operator=(const HttpResponse& other)
         _headers = other._headers;
         _body = other._body;
         _keepAlive = other._keepAlive;
+        _headOnly = other._headOnly;
     }
     return *this;
 }
@@ -69,6 +71,11 @@ void HttpResponse::setKeepAlive(bool keepAlive)
     _keepAlive = keepAlive;
 }
 
+void HttpResponse::setHeadOnly(bool headOnly)
+{
+    _headOnly = headOnly;
+}
+
 int HttpResponse::getStatus() const
 {
     return _status;
@@ -82,6 +89,11 @@ const std::string& HttpResponse::getBody() const
 bool HttpResponse::isKeepAlive() const
 {
     return _keepAlive;
+}
+
+bool HttpResponse::isHeadOnly() const
+{
+    return _headOnly;
 }
 
 bool HttpResponse::hasHeader(const std::string& name) const
@@ -128,6 +140,8 @@ std::string HttpResponse::serialize() const
         result += std::string("Server: ") + SERVER_SOFTWARE + "\r\n";
     result += _keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
     result += "\r\n";
-    result += _body;
+    // An answer to HEAD has no body, even though Content-Length above counted it.
+    if (!_headOnly)
+        result += _body;
     return result;
 }
