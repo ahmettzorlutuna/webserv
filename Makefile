@@ -32,6 +32,7 @@ HTTP_SRCS       := http/ConnectionInfo.cpp \
                    http/HttpRequest.cpp \
                    http/HttpResponse.cpp \
                    http/MimeTypes.cpp \
+                   http/Multipart.cpp \
                    http/RequestDispatcher.cpp \
                    http/RequestParser.cpp \
                    http/Router.cpp \
