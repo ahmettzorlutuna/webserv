@@ -36,6 +36,20 @@ namespace
         return true;
     }
 
+    // The file name the client asked for: what follows the path of the location, reduced to
+    // its last part. "/uploads/notes.txt" in the location "/uploads" gives "notes.txt";
+    // "/uploads" and "/uploads/" give "" (no name was asked for).
+    std::string requestedFileName(const std::string& requestPath, const std::string& locationPath)
+    {
+        std::string prefix = locationPath;
+
+        if (!prefix.empty() && prefix[prefix.size() - 1] == '/')
+            prefix.erase(prefix.size() - 1);                    // "/" -> "", "/up/" -> "/up"
+        if (requestPath.compare(0, prefix.size(), prefix) != 0)
+            return FileUtils::getBasename(requestPath);
+        return FileUtils::getBasename(requestPath.substr(prefix.size()));
+    }
+
     // "upload_1700000000": when two uploads share a second, findFreeName() separates them.
     std::string generatedFileName()
     {
@@ -89,7 +103,7 @@ UploadHandler::~UploadHandler()
 HttpResponse UploadHandler::saveRawBody(const HttpRequest& request, const RouteResult& route) const
 {
     const std::string& store = route.location->getUploadStore();
-    std::string name = FileUtils::getBasename(request.getPath());
+    std::string name = requestedFileName(request.getPath(), route.location->getPath());
     std::vector<std::string> saved;
 
     if (request.getBody().empty())
