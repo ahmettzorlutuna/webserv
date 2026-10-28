@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <ctime>
 #include <exception>
-#include <iostream>
+
+#include "utils/Logger.hpp"
+#include "utils/StringUtils.hpp"
 
 // poll() returns at least this often, so timeouts are checked even when nothing happens.
 const int POLL_TIMEOUT_MS = 1000;
@@ -86,7 +88,7 @@ ListenSocket* ServerManager::openListener(const ListenAddress& address)
         throw;
     }
     _listeners[listener->getFd()] = listener;
-    std::cout << "webserv: listening on " << address.host << ":" << address.port << std::endl;
+    Logger::notice("listening on " + address.host + ":" + StringUtils::toString(address.port));
     return listener;
 }
 
@@ -130,7 +132,7 @@ void ServerManager::dispatchEvents()
             // One failing connection must never stop the server.
             if (client != _clients.end())
                 client->second->markClosing();
-            std::cerr << "webserv: [error] " << e.what() << std::endl;
+            Logger::error(e.what());
         }
     }
 }
