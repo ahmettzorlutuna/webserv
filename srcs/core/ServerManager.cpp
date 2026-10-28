@@ -6,6 +6,7 @@
 #include <ctime>
 #include <exception>
 
+#include "core/Signals.hpp"
 #include "utils/Logger.hpp"
 #include "utils/StringUtils.hpp"
 
@@ -34,8 +35,9 @@ ServerManager::~ServerManager()
 
 void ServerManager::run()
 {
-    // TODO(phase 2, core): loop while g_running; SIGINT/SIGTERM handling comes in A2.5.
-    for (;;)
+    // Ctrl+C or SIGTERM: poll() returns at once, the iteration ends and the loop stops.
+    // The destructor then closes every socket.
+    while (g_running)
     {
         buildPollSet();
         _poller.wait(POLL_TIMEOUT_MS);   // the only poll() of the server
@@ -43,6 +45,7 @@ void ServerManager::run()
         handleTimeouts();
         removeClosedClients();   // only here, so no fd is closed or reused during dispatch
     }
+    Logger::notice("signal received, exiting");
 }
 
 // --- Startup ----------------------------------------------------------------
