@@ -1,4 +1,3 @@
-#include <csignal>
 #include <exception>
 #include <iostream>
 #include <string>
@@ -6,6 +5,7 @@
 
 #include "config/ConfigParser.hpp"
 #include "core/ServerManager.hpp"
+#include "core/Signals.hpp"
 
 // Used when no configuration file is given on the command line.
 const char* const DEFAULT_CONFIG_PATH = "config/default.conf";
@@ -18,9 +18,8 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    // A client that disconnects while we send must not kill the server:
-    // send() then returns -1 instead of raising SIGPIPE.
-    std::signal(SIGPIPE, SIG_IGN);
+    // Ctrl+C / SIGTERM stop the server cleanly; SIGPIPE is ignored.
+    setupSignals();
 
     const std::string configPath = (argc == 2) ? argv[1] : DEFAULT_CONFIG_PATH;
     try

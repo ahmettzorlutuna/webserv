@@ -5,7 +5,10 @@
 #include <cstddef>
 #include <ctime>
 #include <exception>
-#include <iostream>
+
+#include "core/Signals.hpp"
+#include "utils/Logger.hpp"
+#include "utils/StringUtils.hpp"
 
 // poll() returns at least this often, so timeouts are checked even when nothing happens.
 const int POLL_TIMEOUT_MS = 1000;
@@ -32,8 +35,9 @@ ServerManager::~ServerManager()
 
 void ServerManager::run()
 {
-    // TODO(phase 2, core): loop while g_running; SIGINT/SIGTERM handling comes in A2.5.
-    for (;;)
+    // Ctrl+C or SIGTERM: poll() returns at once, the iteration ends and the loop stops.
+    // The destructor then closes every socket.
+    while (g_running)
     {
         buildPollSet();
         _poller.wait(POLL_TIMEOUT_MS);   // the only poll() of the server
@@ -41,6 +45,7 @@ void ServerManager::run()
         handleTimeouts();
         removeClosedClients();   // only here, so no fd is closed or reused during dispatch
     }
+    Logger::notice("signal received, exiting");
 }
 
 // --- Startup ----------------------------------------------------------------
@@ -86,7 +91,7 @@ ListenSocket* ServerManager::openListener(const ListenAddress& address)
         throw;
     }
     _listeners[listener->getFd()] = listener;
-    std::cout << "webserv: listening on " << address.host << ":" << address.port << std::endl;
+    Logger::notice("listening on " + address.host + ":" + StringUtils::toString(address.port));
     return listener;
 }
 
@@ -130,7 +135,7 @@ void ServerManager::dispatchEvents()
             // One failing connection must never stop the server.
             if (client != _clients.end())
                 client->second->markClosing();
-            std::cerr << "webserv: [error] " << e.what() << std::endl;
+            Logger::error(e.what());
         }
     }
 }
@@ -174,14 +179,14 @@ void ServerManager::handleClientEvent(Client& client, short revents)
         client.writeOnce();
 }
 
+// A client that made no progress for too long gets 408 or is closed (see Client::handleTimeout).
 void ServerManager::handleTimeouts()
 {
-    // TODO(phase 2, core): answer a half-received request with 408 (A2.5).
     const std::time_t now = std::time(NULL);
     for (std::map<int, Client*>::iterator it = _clients.begin(); it != _clients.end(); ++it)
     {
-        if (it->second->isTimedOut(now))
-            it->second->markClosing();
+        if (it->second->getState() != Client::CLOSING && it->second->isTimedOut(now))
+            it->second->handleTimeout();
     }
 }
 

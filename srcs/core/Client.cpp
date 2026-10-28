@@ -4,31 +4,29 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-// A client that neither sends nor receives anything for this long is disconnected.
+#include "utils/Logger.hpp"
+
+// A client that neither sends nor receives anything for this long times out.
 const double CLIENT_TIMEOUT_SECONDS = 60;
 // One recv() reads at most this many bytes.
 const size_t RECV_BUFFER_SIZE = 65536;
 
 // TODO(phase 2, O2): the real HTTP layer replaces the fixed answer and this limit.
-const char* const FIXED_RESPONSE =
-    "HTTP/1.1 200 OK\r\n"
-    "Content-Type: text/plain\r\n"
-    "Content-Length: 6\r\n"
-    "Connection: close\r\n"
-    "\r\n"
-    "hello\n";
-const size_t MAX_REQUEST_HEAD_BYTES = 65536;
+const char* const FIXED_BODY = "hello\n";
+const size_t      MAX_REQUEST_HEAD_BYTES = 65536;
 
 Client::Client(int fd, const ConnectionInfo& info, const std::vector<const ServerConfig*>& servers)
     : _fd(fd),
       _state(READING),
       _info(info),
       _servers(servers),
+      _dispatcher(),
       _receiveBuffer(),
       _sendBuffer(),
       _sendOffset(0),
       _lastActivity(std::time(NULL)),
-      _keepAlive(false)
+      _keepAlive(false),
+      _hasPartialRequest(false)
 {
 }
 
@@ -47,14 +45,18 @@ void Client::readOnce()
         return;
     }
     _lastActivity = std::time(NULL);
+    _hasPartialRequest = true;
     _receiveBuffer.append(buffer, static_cast<size_t>(received));
 
     // Stage 1: every request gets the fixed answer once its headers ended.
     const std::string::size_type headEnd = _receiveBuffer.find("\r\n\r\n");
     if (headEnd != std::string::npos)
     {
+        const std::string requestLine = receivedRequestLine();
+        HttpResponse      response;
+        response.setBody(FIXED_BODY, "text/plain");
         _receiveBuffer.erase(0, headEnd + 4);
-        queueResponse(FIXED_RESPONSE, false);
+        queueResponse(response, false, requestLine);
     }
     else if (_receiveBuffer.size() > MAX_REQUEST_HEAD_BYTES)
         _state = CLOSING;
@@ -77,6 +79,19 @@ void Client::writeOnce()
     _state = _keepAlive ? READING : CLOSING;
 }
 
+void Client::handleTimeout()
+{
+    // Part of a request came and the rest never did: answer 408 like nginx.
+    if (_state == READING && _hasPartialRequest)
+    {
+        queueResponse(_dispatcher.makeError(408, NULL), false, receivedRequestLine());
+        _lastActivity = std::time(NULL);   // the 408 gets a whole timeout to be sent
+        return;
+    }
+    // An idle connection, or a client that does not read its response: just close.
+    _state = CLOSING;
+}
+
 void Client::markClosing()
 {
     _state = CLOSING;
@@ -97,11 +112,24 @@ Client::State Client::getState() const
     return _state;
 }
 
-// Only stores the response: writeOnce() sends it over as many iterations as needed.
-void Client::queueResponse(const std::string& response, bool keepAlive)
+// Logs the response and stores it: writeOnce() sends it over as many iterations as needed.
+void Client::queueResponse(HttpResponse response, bool keepAlive, const std::string& requestLine)
 {
-    _sendBuffer = response;
+    response.setKeepAlive(keepAlive);
+    const size_t bodyBytes = response.isHeadOnly() ? 0 : response.getBody().size();
+    Logger::access(_info.remoteAddress, requestLine, response.getStatus(), bodyBytes);
+    _sendBuffer = response.serialize();
     _sendOffset = 0;
     _keepAlive = keepAlive;
+    _hasPartialRequest = false;
     _state = WRITING;
+}
+
+// Stage 1: the first line that arrived ("GET / HTTP/1.1"), or "-" while it is not complete.
+std::string Client::receivedRequestLine() const
+{
+    const std::string::size_type lineEnd = _receiveBuffer.find("\r\n");
+    if (lineEnd == std::string::npos)
+        return "-";
+    return _receiveBuffer.substr(0, lineEnd);
 }
