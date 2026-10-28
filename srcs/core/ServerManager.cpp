@@ -179,14 +179,14 @@ void ServerManager::handleClientEvent(Client& client, short revents)
         client.writeOnce();
 }
 
+// A client that made no progress for too long gets 408 or is closed (see Client::handleTimeout).
 void ServerManager::handleTimeouts()
 {
-    // TODO(phase 2, core): answer a half-received request with 408 (A2.5).
     const std::time_t now = std::time(NULL);
     for (std::map<int, Client*>::iterator it = _clients.begin(); it != _clients.end(); ++it)
     {
-        if (it->second->isTimedOut(now))
-            it->second->markClosing();
+        if (it->second->getState() != Client::CLOSING && it->second->isTimedOut(now))
+            it->second->handleTimeout();
     }
 }
 
