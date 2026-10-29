@@ -10,6 +10,8 @@
 #include "http/ConnectionInfo.hpp"
 #include "http/HttpResponse.hpp"
 #include "http/RequestDispatcher.hpp"
+#include "http/RequestParser.hpp"
+#include "http/Router.hpp"
 
 // One client connection (nginx's ngx_connection_t). ServerManager calls
 // readOnce() or writeOnce() only after poll() reported the socket ready,
@@ -39,15 +41,17 @@ private:
     Client(const Client& other);             // owns a file descriptor: not copyable
     Client& operator=(const Client& other);
 
-    void        queueResponse(HttpResponse response, bool keepAlive, const std::string& requestLine);
-    std::string receivedRequestLine() const;
+    void        processRequest();
+    void        queueResponse(HttpResponse response, bool keepAlive);
+    std::string requestLine() const;
 
     int                              _fd;
     State                            _state;
     ConnectionInfo                   _info;
-    std::vector<const ServerConfig*> _servers;         // Router candidates, from O2 on
-    RequestDispatcher                _dispatcher;      // error pages now, every answer from O2 on
-    std::string                      _receiveBuffer;   // stage 1 only: RequestParser takes over in O2
+    std::vector<const ServerConfig*> _servers;         // Router candidates: the servers of the address
+    RequestParser                    _parser;
+    RouteResult                      _route;           // set once the headers of the request are in
+    RequestDispatcher                _dispatcher;
     std::string                      _sendBuffer;
     size_t                           _sendOffset;      // bytes of _sendBuffer already sent
     std::time_t                      _lastActivity;    // last accept, recv or send
