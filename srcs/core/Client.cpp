@@ -11,17 +11,14 @@ const double CLIENT_TIMEOUT_SECONDS = 60;
 // One recv() reads at most this many bytes.
 const size_t RECV_BUFFER_SIZE = 65536;
 
-// TODO(phase 2, O2): the real HTTP layer replaces the fixed answer and this limit.
-const char* const FIXED_BODY = "hello\n";
-const size_t      MAX_REQUEST_HEAD_BYTES = 65536;
-
 Client::Client(int fd, const ConnectionInfo& info, const std::vector<const ServerConfig*>& servers)
     : _fd(fd),
       _state(READING),
       _info(info),
       _servers(servers),
+      _parser(),
+      _route(),
       _dispatcher(),
-      _receiveBuffer(),
       _sendBuffer(),
       _sendOffset(0),
       _lastActivity(std::time(NULL)),
@@ -46,20 +43,8 @@ void Client::readOnce()
     }
     _lastActivity = std::time(NULL);
     _hasPartialRequest = true;
-    _receiveBuffer.append(buffer, static_cast<size_t>(received));
-
-    // Stage 1: every request gets the fixed answer once its headers ended.
-    const std::string::size_type headEnd = _receiveBuffer.find("\r\n\r\n");
-    if (headEnd != std::string::npos)
-    {
-        const std::string requestLine = receivedRequestLine();
-        HttpResponse      response;
-        response.setBody(FIXED_BODY, "text/plain");
-        _receiveBuffer.erase(0, headEnd + 4);
-        queueResponse(response, false, requestLine);
-    }
-    else if (_receiveBuffer.size() > MAX_REQUEST_HEAD_BYTES)
-        _state = CLOSING;
+    _parser.append(buffer, static_cast<size_t>(received));
+    processRequest();
 }
 
 void Client::writeOnce()
@@ -84,7 +69,7 @@ void Client::handleTimeout()
     // Part of a request came and the rest never did: answer 408 like nginx.
     if (_state == READING && _hasPartialRequest)
     {
-        queueResponse(_dispatcher.makeError(408, NULL), false, receivedRequestLine());
+        queueResponse(_dispatcher.makeError(408, _route.location), false);
         _lastActivity = std::time(NULL);   // the 408 gets a whole timeout to be sent
         return;
     }
@@ -112,12 +97,40 @@ Client::State Client::getState() const
     return _state;
 }
 
+// Parses what has arrived so far and, once the request is complete, queues its answer.
+// Parsing does no I/O: after routing it goes on at once, without waiting for poll().
+void Client::processRequest()
+{
+    RequestParser::Status status = _parser.parse();
+    if (status == RequestParser::HEADERS_DONE)
+    {
+        // The headers choose the server and the location, and so the body limit (413).
+        _route = Router::resolve(_servers, _parser.getRequest());
+        if (_route.location != NULL)
+            _parser.setBodyLimit(_route.location->getClientMaxBodySize());
+        status = _parser.parse();
+    }
+    if (status == RequestParser::FAILED)
+    {
+        // An invalid request: the bytes after it cannot be trusted, so the connection closes.
+        // Before the headers are in, _route.location is NULL and the default page is used.
+        queueResponse(_dispatcher.makeError(_parser.getErrorStatus(), _route.location), false);
+        return;
+    }
+    if (status != RequestParser::DONE)
+        return;   // NEED_MORE: the next recv() brings the rest
+    const DispatchResult result = _dispatcher.dispatch(_parser.getRequest(), _route, _info);
+    // TODO(phase 3, O3): run result.cgi with CgiProcess when result.startCgi is set.
+    // TODO(phase 3, A3.2): keep the connection open when the request asks for it.
+    queueResponse(result.response, false);
+}
+
 // Logs the response and stores it: writeOnce() sends it over as many iterations as needed.
-void Client::queueResponse(HttpResponse response, bool keepAlive, const std::string& requestLine)
+void Client::queueResponse(HttpResponse response, bool keepAlive)
 {
     response.setKeepAlive(keepAlive);
     const size_t bodyBytes = response.isHeadOnly() ? 0 : response.getBody().size();
-    Logger::access(_info.remoteAddress, requestLine, response.getStatus(), bodyBytes);
+    Logger::access(_info.remoteAddress, requestLine(), response.getStatus(), bodyBytes);
     _sendBuffer = response.serialize();
     _sendOffset = 0;
     _keepAlive = keepAlive;
@@ -125,11 +138,11 @@ void Client::queueResponse(HttpResponse response, bool keepAlive, const std::str
     _state = WRITING;
 }
 
-// Stage 1: the first line that arrived ("GET / HTTP/1.1"), or "-" while it is not complete.
-std::string Client::receivedRequestLine() const
+// "GET /a?x=1 HTTP/1.1" for the access log, or "-" while no valid request line has arrived.
+std::string Client::requestLine() const
 {
-    const std::string::size_type lineEnd = _receiveBuffer.find("\r\n");
-    if (lineEnd == std::string::npos)
+    const HttpRequest& request = _parser.getRequest();
+    if (request.getMethod().empty())
         return "-";
-    return _receiveBuffer.substr(0, lineEnd);
+    return request.getMethod() + " " + request.getUri() + " " + request.getVersion();
 }
