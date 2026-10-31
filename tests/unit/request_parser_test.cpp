@@ -689,6 +689,38 @@ static void testReset()
     CHECK(parser.getRequest().getPath() == "/x");
 }
 
+// Tells an idle connection (nothing to answer) from a half-received request (408).
+static void testIsIdle()
+{
+    RequestParser parser;
+    const std::string rest = "T / HTTP/1.1\r\n";
+    const std::string end = "Host: a\r\n\r\nGET /next";
+
+    CHECK(parser.isIdle());
+    parser.append("\r\n", 2);                 // a blank line does not start a request
+    CHECK(parser.parse() == RequestParser::NEED_MORE);
+    CHECK(parser.isIdle());
+    parser.append("GE", 2);
+    CHECK(parser.parse() == RequestParser::NEED_MORE);
+    CHECK(!parser.isIdle());
+    parser.append(rest.data(), rest.size());   // no bytes left in the buffer, but not complete
+    CHECK(parser.parse() == RequestParser::NEED_MORE);
+    CHECK(!parser.isIdle());
+    parser.append(end.data(), end.size());
+    CHECK(parser.parse() == RequestParser::HEADERS_DONE);
+    CHECK(parser.parse() == RequestParser::DONE);
+    parser.reset();
+    CHECK(!parser.isIdle());                   // the start of the next request is kept
+
+    RequestParser single;
+    const std::string request = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    single.append(request.data(), request.size());
+    CHECK(single.parse() == RequestParser::HEADERS_DONE);
+    CHECK(single.parse() == RequestParser::DONE);
+    single.reset();
+    CHECK(single.isIdle());
+}
+
 int main()
 {
     testValidRequestLines();
@@ -721,6 +753,7 @@ int main()
     testPartialInput();
     testFailureIsSticky();
     testReset();
+    testIsIdle();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;
 }

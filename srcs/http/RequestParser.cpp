@@ -526,6 +526,11 @@ const HttpRequest& RequestParser::getRequest() const
     return _request;
 }
 
+bool RequestParser::isIdle() const
+{
+    return _state == REQUEST_LINE && _buffer.empty();
+}
+
 void RequestParser::reset()
 {
     // _buffer is kept: it may already hold the start of the next (pipelined) request.

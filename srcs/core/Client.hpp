@@ -42,6 +42,7 @@ private:
     Client& operator=(const Client& other);
 
     void        processRequest();
+    void        startNextRequest();
     void        queueResponse(HttpResponse response, bool keepAlive);
     std::string requestLine() const;
 
@@ -55,8 +56,7 @@ private:
     std::string                      _sendBuffer;
     size_t                           _sendOffset;      // bytes of _sendBuffer already sent
     std::time_t                      _lastActivity;    // last accept, recv or send
-    bool                             _keepAlive;
-    bool                             _hasPartialRequest;   // bytes of a request came, the answer did not start
+    bool                             _keepAlive;       // the connection stays open after this response
 };
 
 #endif

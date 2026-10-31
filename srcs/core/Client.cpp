@@ -22,8 +22,7 @@ Client::Client(int fd, const ConnectionInfo& info, const std::vector<const Serve
       _sendBuffer(),
       _sendOffset(0),
       _lastActivity(std::time(NULL)),
-      _keepAlive(false),
-      _hasPartialRequest(false)
+      _keepAlive(false)
 {
 }
 
@@ -42,7 +41,6 @@ void Client::readOnce()
         return;
     }
     _lastActivity = std::time(NULL);
-    _hasPartialRequest = true;
     _parser.append(buffer, static_cast<size_t>(received));
     processRequest();
 }
@@ -59,15 +57,18 @@ void Client::writeOnce()
     _sendOffset += static_cast<size_t>(sent);
     if (_sendOffset < _sendBuffer.size())
         return;   // the rest is sent in the next iterations
-    _sendBuffer.clear();
+    std::string().swap(_sendBuffer);   // clear() would keep a big response in memory
     _sendOffset = 0;
-    _state = _keepAlive ? READING : CLOSING;
+    if (_keepAlive)
+        startNextRequest();
+    else
+        _state = CLOSING;
 }
 
 void Client::handleTimeout()
 {
     // Part of a request came and the rest never did: answer 408 like nginx.
-    if (_state == READING && _hasPartialRequest)
+    if (_state == READING && !_parser.isIdle())
     {
         queueResponse(_dispatcher.makeError(408, _route.location), false);
         _lastActivity = std::time(NULL);   // the 408 gets a whole timeout to be sent
@@ -121,8 +122,17 @@ void Client::processRequest()
         return;   // NEED_MORE: the next recv() brings the rest
     const DispatchResult result = _dispatcher.dispatch(_parser.getRequest(), _route, _info);
     // TODO(phase 3, O3): run result.cgi with CgiProcess when result.startCgi is set.
-    // TODO(phase 3, A3.2): keep the connection open when the request asks for it.
-    queueResponse(result.response, false);
+    queueResponse(result.response, _parser.getRequest().isKeepAlive());
+}
+
+// The response of a keep-alive connection is out. The next request may already be in the
+// parser (pipelining): it is handled now, because parsing does no I/O and needs no poll().
+void Client::startNextRequest()
+{
+    _parser.reset();
+    _route = RouteResult();
+    _state = READING;
+    processRequest();
 }
 
 // Logs the response and stores it: writeOnce() sends it over as many iterations as needed.
@@ -134,7 +144,6 @@ void Client::queueResponse(HttpResponse response, bool keepAlive)
     _sendBuffer = response.serialize();
     _sendOffset = 0;
     _keepAlive = keepAlive;
-    _hasPartialRequest = false;
     _state = WRITING;
 }
 
