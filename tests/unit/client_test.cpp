@@ -4,6 +4,7 @@
 //   make && c++ -Wall -Wextra -Werror -std=c++98 -I srcs -I tests/unit
 //       tests/unit/client_test.cpp $(ls srcs/*/*.cpp)
 //       -o obj/client_test && ./obj/client_test
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -411,7 +412,7 @@ static void testPipelinedInvalidRequest()
     CHECK(client->getState() == Client::WRITING);
     CHECK(endsWith(receiveText(fds[1]), MAIN_PAGE));
     client->writeOnce();
-    CHECK(client->getState() == Client::CLOSING);
+    CHECK(client->getState() == Client::DRAINING);
     const std::string response = receiveText(fds[1]);
     CHECK(startsWith(response, "HTTP/1.1 400 "));
     CHECK(contains(response, "\r\nConnection: close\r\n"));
@@ -454,6 +455,59 @@ static void testRouteEndsWithTheRequest()
                                         "Transfer-Encoding: chunked\r\n\r\nnot-a-size\r\n");
     CHECK(startsWith(routed, "HTTP/1.1 400 "));
     CHECK(endsWith(routed, CUSTOM_400_PAGE));
+}
+
+// A client may still be sending the rest of a refused request. Only our side closes: it sees
+// the end of the answer, and what it still sends is dropped instead of causing a reset.
+static void testDrainAfterRefusedRequest()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    const std::string response =
+        exchange(*client, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\n\r\n");
+    CHECK(startsWith(response, "HTTP/1.1 413 "));
+    CHECK(client->getState() == Client::DRAINING);
+    char byte = 0;
+    CHECK(recv(fds[1], &byte, 1, MSG_DONTWAIT) == 0);   // the end of the stream
+
+    g_accessLog.str("");
+    sendText(fds[1], "hello world");
+    client->readOnce();
+    CHECK(client->getState() == Client::DRAINING);
+    CHECK(g_accessLog.str().empty());                   // dropped, not parsed
+
+    close(fds[1]);
+    client->readOnce();
+    CHECK(client->getState() == Client::CLOSING);
+    delete client;
+}
+
+// Draining has its own short limit. A client that keeps sending does not move it, and the end
+// of it closes the connection without another answer.
+static void testDrainTimeout()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    exchange(*client, fds[1], "HELLO\r\n\r\n");
+    CHECK(client->getState() == Client::DRAINING);
+    const std::time_t sent = std::time(NULL);
+    CHECK(!client->isTimedOut(sent + 3));
+    CHECK(client->isTimedOut(sent + 5));
+
+    while (std::time(NULL) == sent)
+        poll(NULL, 0, 10);   // the clock must move for the deadline to be able to move
+    sendText(fds[1], "more bytes");
+    client->readOnce();
+    CHECK(client->isTimedOut(sent + 5));
+
+    g_accessLog.str("");
+    client->handleTimeout();
+    CHECK(client->getState() == Client::CLOSING);
+    CHECK(g_accessLog.str().empty());
+    delete client;
+    close(fds[1]);
 }
 
 // recv() returns 0: the browser closed the connection.
@@ -575,6 +629,8 @@ int main()
     testPipelinedInvalidRequest();
     testNothingAnsweredAfterClose();
     testRouteEndsWithTheRequest();
+    testDrainAfterRefusedRequest();
+    testDrainTimeout();
     testClientHangsUp();
     testClientGoneWhileWriting();
     testTimeoutClock();

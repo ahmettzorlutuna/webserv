@@ -21,9 +21,10 @@ class Client
 public:
     enum State
     {
-        READING,   // receiving a request (POLLIN)
-        WRITING,   // sending the response (POLLOUT)
-        CLOSING    // deleted at the end of the loop iteration
+        READING,    // receiving a request (POLLIN)
+        WRITING,    // sending the response (POLLOUT)
+        DRAINING,   // the answer to a refused request is out: dropping the rest (POLLIN)
+        CLOSING     // deleted at the end of the loop iteration
     };
 
     Client(int fd, const ConnectionInfo& info, const std::vector<const ServerConfig*>& servers);
@@ -43,6 +44,7 @@ private:
 
     void        processRequest();
     void        startNextRequest();
+    void        startDraining();
     void        queueResponse(HttpResponse response, bool keepAlive);
     std::string requestLine() const;
 
