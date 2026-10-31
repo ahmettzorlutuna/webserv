@@ -45,6 +45,7 @@ private:
     void        processRequest();
     void        startNextRequest();
     void        startDraining();
+    void        queueContinue();
     void        queueResponse(HttpResponse response, bool keepAlive);
     std::string requestLine() const;
 
@@ -59,6 +60,7 @@ private:
     size_t                           _sendOffset;      // bytes of _sendBuffer already sent
     std::time_t                      _lastActivity;    // last accept, recv or send
     bool                             _keepAlive;       // the connection stays open after this response
+    bool                             _sendingContinue; // _sendBuffer holds "100 Continue", not the response
 };
 
 #endif

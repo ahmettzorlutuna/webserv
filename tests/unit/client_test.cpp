@@ -510,6 +510,85 @@ static void testDrainTimeout()
     close(fds[1]);
 }
 
+// The client waits for "100 Continue" before it sends the body (curl does for 1 MB and more).
+// It is not the answer yet: it is not logged, and the request goes on after it.
+static void testExpectContinue()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    const std::string response = exchange(*client, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\n"
+                                          "Content-Length: 5\r\nExpect: 100-continue\r\n\r\n");
+    CHECK(response == "HTTP/1.1 100 Continue\r\n\r\n");
+    CHECK(g_accessLog.str().empty());
+    CHECK(client->getState() == Client::READING);
+
+    const std::string answer = exchange(*client, fds[1], "hello");
+    CHECK(startsWith(answer, "HTTP/1.1 405 "));
+    CHECK(client->getState() == Client::READING);
+    CHECK(endsWith(exchange(*client, fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"), MAIN_PAGE));
+    delete client;
+    close(fds[1]);
+
+    // The letter case of the value does not matter, and chunked bodies wait the same way.
+    CHECK(answerTo("POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n"
+                   "Expect: 100-Continue\r\n\r\n") == "HTTP/1.1 100 Continue\r\n\r\n");
+}
+
+// Nobody waits in these cases, so the final answer comes at once.
+static void testExpectContinueNotNeeded()
+{
+    const std::string expect = "Expect: 100-continue\r\n\r\n";
+    int               fds[2];
+
+    // The body is refused: the client must not send it at all.
+    CHECK(connectPair(fds));
+    Client* refused = makeClient(fds[0], g_servers);
+    CHECK(startsWith(exchange(*refused, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\n"
+                              + expect), "HTTP/1.1 413 "));
+    CHECK(refused->getState() == Client::DRAINING);
+    delete refused;
+    close(fds[1]);
+
+    // The body is already here, and the next request starts clean after the answer.
+    CHECK(connectPair(fds));
+    Client* complete = makeClient(fds[0], g_servers);
+    CHECK(startsWith(exchange(*complete, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n"
+                              + expect + "hello"), "HTTP/1.1 405 "));
+    CHECK(endsWith(exchange(*complete, fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"), MAIN_PAGE));
+    delete complete;
+    close(fds[1]);
+
+    // There is no body.
+    CHECK(startsWith(answerTo("GET / HTTP/1.1\r\nHost: localhost\r\n" + expect), "HTTP/1.1 200 "));
+
+    // HTTP/1.0 ignores the header: no answer until the body has come.
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    sendText(fds[1], "POST / HTTP/1.0\r\nContent-Length: 5\r\n" + expect);
+    client->readOnce();
+    CHECK(client->getState() == Client::READING);
+    delete client;
+    close(fds[1]);
+}
+
+// A client that got "100 Continue" and then sends nothing is a half-received request.
+static void testTimeoutAfterContinue()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    exchange(*client, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n"
+                              "Expect: 100-continue\r\n\r\n");
+    client->handleTimeout();
+    CHECK(client->getState() == Client::WRITING);
+    client->writeOnce();
+    CHECK(startsWith(receiveText(fds[1]), "HTTP/1.1 408 "));
+    CHECK(client->getState() == Client::CLOSING);
+    delete client;
+    close(fds[1]);
+}
+
 // recv() returns 0: the browser closed the connection.
 static void testClientHangsUp()
 {
@@ -631,6 +710,9 @@ int main()
     testRouteEndsWithTheRequest();
     testDrainAfterRefusedRequest();
     testDrainTimeout();
+    testExpectContinue();
+    testExpectContinueNotNeeded();
+    testTimeoutAfterContinue();
     testClientHangsUp();
     testClientGoneWhileWriting();
     testTimeoutClock();

@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "utils/Logger.hpp"
+#include "utils/StringUtils.hpp"
 
 // A client that neither sends nor receives anything for this long times out.
 const double CLIENT_TIMEOUT_SECONDS = 60;
@@ -12,6 +13,17 @@ const double CLIENT_TIMEOUT_SECONDS = 60;
 const double DRAIN_TIMEOUT_SECONDS = 5;
 // One recv() reads at most this many bytes.
 const size_t RECV_BUFFER_SIZE = 65536;
+
+namespace
+{
+    // The client waits for "100 Continue" before it sends the body. HTTP/1.0 has no such
+    // answer, so there the header is ignored (RFC 9110, section 10.1.1).
+    bool expectsContinue(const HttpRequest& request)
+    {
+        return request.getVersion() == "HTTP/1.1"
+            && StringUtils::toLower(request.getHeader("Expect")) == "100-continue";
+    }
+}
 
 Client::Client(int fd, const ConnectionInfo& info, const std::vector<const ServerConfig*>& servers)
     : _fd(fd),
@@ -24,7 +36,8 @@ Client::Client(int fd, const ConnectionInfo& info, const std::vector<const Serve
       _sendBuffer(),
       _sendOffset(0),
       _lastActivity(std::time(NULL)),
-      _keepAlive(false)
+      _keepAlive(false),
+      _sendingContinue(false)
 {
 }
 
@@ -63,7 +76,12 @@ void Client::writeOnce()
         return;   // the rest is sent in the next iterations
     std::string().swap(_sendBuffer);   // clear() would keep a big response in memory
     _sendOffset = 0;
-    if (_keepAlive)
+    if (_sendingContinue)
+    {
+        _sendingContinue = false;
+        _state = READING;   // now the body comes
+    }
+    else if (_keepAlive)
         startNextRequest();
     else if (_parser.getErrorStatus() != 0)
         startDraining();
@@ -118,6 +136,9 @@ void Client::processRequest()
         if (_route.location != NULL)
             _parser.setBodyLimit(_route.location->getClientMaxBodySize());
         status = _parser.parse();
+        // Only now: a body over the limit gets its 413 without having to be sent first.
+        if (status == RequestParser::NEED_MORE && expectsContinue(_parser.getRequest()))
+            queueContinue();
     }
     if (status == RequestParser::FAILED)
     {
@@ -150,6 +171,15 @@ void Client::startDraining()
 {
     shutdown(_fd, SHUT_WR);
     _state = DRAINING;
+}
+
+// An interim answer: it is not logged, and the request goes on when it is out.
+void Client::queueContinue()
+{
+    _sendBuffer = "HTTP/1.1 100 Continue\r\n\r\n";
+    _sendOffset = 0;
+    _sendingContinue = true;
+    _state = WRITING;
 }
 
 // Logs the response and stores it: writeOnce() sends it over as many iterations as needed.
