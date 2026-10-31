@@ -5,6 +5,7 @@
 //       -o obj/listen_socket_test && ./obj/listen_socket_test
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -83,6 +84,11 @@ static void testListenAndAccept()
     CHECK(poller.wait(1000) == 1 && (poller.getRevents(0) & POLLIN));
     const int accepted = listener.acceptClient(remoteAddress);
     CHECK(accepted != -1 && remoteAddress == "127.0.0.1");
+
+    // Small responses must not wait for the ACK of the response before them.
+    int       noDelay = 0;
+    socklen_t optionLength = sizeof(noDelay);
+    CHECK(getsockopt(accepted, IPPROTO_TCP, TCP_NODELAY, &noDelay, &optionLength) == 0 && noDelay != 0);
 
     // The loop rebuilds the set every iteration.
     poller.clear();
