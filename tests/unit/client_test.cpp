@@ -4,6 +4,7 @@
 //   make && c++ -Wall -Wextra -Werror -std=c++98 -I srcs -I tests/unit
 //       tests/unit/client_test.cpp $(ls srcs/*/*.cpp)
 //       -o obj/client_test && ./obj/client_test
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -23,6 +24,7 @@
 static const char* const ROOT_DIR = "obj/client_test_tmp";
 static const char* const MAIN_PAGE = "<h1>main</h1>\n";   // 14 bytes
 static const char* const SECOND_PAGE = "<h1>second</h1>\n";
+static const char* const CUSTOM_400_PAGE = "<h1>custom 400</h1>\n";
 // Small on purpose: a test goes over it with a few bytes.
 const size_t BODY_LIMIT = 10;
 
@@ -43,12 +45,14 @@ static void createTestFiles()
     mkdir(inRoot("main").c_str(), 0755);
     mkdir(inRoot("second").c_str(), 0755);
     FileUtils::writeFile(inRoot("main/index.html"), MAIN_PAGE);
+    FileUtils::writeFile(inRoot("main/400.html"), CUSTOM_400_PAGE);
     FileUtils::writeFile(inRoot("second/index.html"), SECOND_PAGE);
 }
 
 static void removeTestFiles()
 {
     std::remove(inRoot("main/index.html").c_str());
+    std::remove(inRoot("main/400.html").c_str());
     std::remove(inRoot("second/index.html").c_str());
     rmdir(inRoot("main").c_str());
     rmdir(inRoot("second").c_str());
@@ -61,6 +65,7 @@ static ServerConfig makeServer(const std::string& name, const std::string& root)
     LocationConfig location;
     location.setRoot(root);
     location.setClientMaxBodySize(BODY_LIMIT);
+    location.setErrorPage(400, "/400.html");
     ServerConfig server;
     server.addServerName(name);
     server.addLocation(location);
@@ -110,20 +115,24 @@ static bool contains(const std::string& text, const std::string& part)
     return text.find(part) != std::string::npos;
 }
 
-// Sends a whole request in one piece and returns the answer. Every answer closes the
-// connection until keep-alive comes (A3.2). g_accessLog keeps the line of this request.
+// One request and its answer on an open connection. g_accessLog keeps the line of this request.
+static std::string exchange(Client& client, int peer, const std::string& request)
+{
+    sendText(peer, request);
+    g_accessLog.str("");
+    client.readOnce();
+    CHECK(client.getState() == Client::WRITING);
+    client.writeOnce();
+    return receiveText(peer);
+}
+
+// Sends a whole request in one piece, on a new connection, and returns the answer.
 static std::string answerTo(const std::string& request)
 {
     int fds[2];
     CHECK(connectPair(fds));
     Client* client = makeClient(fds[0], g_servers);
-    sendText(fds[1], request);
-    g_accessLog.str("");
-    client->readOnce();
-    CHECK(client->getState() == Client::WRITING);
-    client->writeOnce();
-    CHECK(client->getState() == Client::CLOSING);
-    const std::string response = receiveText(fds[1]);
+    const std::string response = exchange(*client, fds[1], request);
     delete client;
     close(fds[1]);
     return response;
@@ -148,12 +157,12 @@ static void testRequestInPieces()
     CHECK(endsWith(g_accessLog.str(), "] \"GET / HTTP/1.1\" 200 14\n"));
 
     client->writeOnce();
-    CHECK(client->getState() == Client::CLOSING);
+    CHECK(client->getState() == Client::READING);
     const std::string response = receiveText(fds[1]);
     CHECK(startsWith(response, "HTTP/1.1 200 OK\r\n"));
     CHECK(contains(response, "\r\nContent-Type: text/html\r\n"));
     CHECK(contains(response, "\r\nContent-Length: 14\r\n"));
-    CHECK(contains(response, "\r\nConnection: close\r\n"));
+    CHECK(contains(response, "\r\nConnection: keep-alive\r\n"));
     CHECK(endsWith(response, std::string("\r\n\r\n") + MAIN_PAGE));
     delete client;
     close(fds[1]);
@@ -239,6 +248,343 @@ static void testWithoutServers()
     CHECK(client->getState() == Client::WRITING);
     client->writeOnce();
     CHECK(startsWith(receiveText(fds[1]), "HTTP/1.1 500 Internal Server Error\r\n"));
+    delete client;
+    close(fds[1]);
+}
+
+// HTTP/1.1 keeps the connection open. Each request on it is parsed and routed from scratch:
+// the second one goes to another server, and a 404 does not end the connection.
+static void testKeepAlive()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+
+    const std::string first = exchange(*client, fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    CHECK(client->getState() == Client::READING);
+    CHECK(contains(first, "\r\nConnection: keep-alive\r\n"));
+    CHECK(endsWith(first, MAIN_PAGE));
+
+    const std::string second = exchange(*client, fds[1], "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    CHECK(client->getState() == Client::READING);
+    CHECK(endsWith(second, SECOND_PAGE));
+    CHECK(endsWith(g_accessLog.str(), "\"GET / HTTP/1.1\" 200 16\n"));
+
+    const std::string third = exchange(*client, fds[1], "GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    CHECK(client->getState() == Client::READING);
+    CHECK(startsWith(third, "HTTP/1.1 404 "));
+    CHECK(contains(third, "\r\nConnection: keep-alive\r\n"));
+
+    const std::string last = exchange(*client, fds[1],
+                                      "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    CHECK(client->getState() == Client::CLOSING);
+    CHECK(contains(last, "\r\nConnection: close\r\n"));
+    CHECK(endsWith(last, MAIN_PAGE));
+    delete client;
+    close(fds[1]);
+}
+
+// HTTP/1.0 closes the connection unless the client asks to keep it.
+static void testKeepAliveInHttp10()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* closing = makeClient(fds[0], g_servers);
+    CHECK(contains(exchange(*closing, fds[1], "GET / HTTP/1.0\r\n\r\n"), "\r\nConnection: close\r\n"));
+    CHECK(closing->getState() == Client::CLOSING);
+    delete closing;
+    close(fds[1]);
+
+    CHECK(connectPair(fds));
+    Client* keeping = makeClient(fds[0], g_servers);
+    const std::string response = exchange(*keeping, fds[1], "GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n");
+    CHECK(contains(response, "\r\nConnection: keep-alive\r\n"));
+    CHECK(keeping->getState() == Client::READING);
+    delete keeping;
+    close(fds[1]);
+}
+
+// One recv() brings three requests. They are answered in order, one at a time, and no other
+// recv() is needed: the answer to the next one is queued as soon as the last one is out.
+static void testPipelining()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    sendText(fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                     "GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                     "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n");
+    g_accessLog.str("");
+    client->readOnce();
+    CHECK(client->getState() == Client::WRITING);
+    CHECK(!contains(g_accessLog.str(), "/missing"));   // one answer at a time
+
+    client->writeOnce();
+    CHECK(client->getState() == Client::WRITING);
+    CHECK(endsWith(receiveText(fds[1]), MAIN_PAGE));
+    CHECK(contains(g_accessLog.str(), "\"GET /missing HTTP/1.1\" 404 "));
+
+    client->writeOnce();
+    CHECK(client->getState() == Client::WRITING);
+    CHECK(startsWith(receiveText(fds[1]), "HTTP/1.1 404 "));
+
+    client->writeOnce();
+    CHECK(client->getState() == Client::READING);
+    CHECK(endsWith(receiveText(fds[1]), SECOND_PAGE));
+    delete client;
+    close(fds[1]);
+}
+
+// A body ends where its Content-Length says: the next bytes are the next request.
+static void testPipelinedAfterBody()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    sendText(fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello"
+                     "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    client->readOnce();
+    client->writeOnce();
+    CHECK(startsWith(receiveText(fds[1]), "HTTP/1.1 405 "));
+    CHECK(client->getState() == Client::WRITING);
+    client->writeOnce();
+    CHECK(endsWith(receiveText(fds[1]), MAIN_PAGE));
+    CHECK(client->getState() == Client::READING);
+    delete client;
+    close(fds[1]);
+}
+
+// The start of the next request came with the last one. Its rest arrives later, or never:
+// then the connection is not idle, and the timeout answers 408.
+static void testPipelinedPartialRequest()
+{
+    const std::string whole = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\nGET /sl";
+    int               fds[2];
+
+    CHECK(connectPair(fds));
+    Client* patient = makeClient(fds[0], g_servers);
+    CHECK(endsWith(exchange(*patient, fds[1], whole), MAIN_PAGE));
+    CHECK(patient->getState() == Client::READING);
+    const std::string response = exchange(*patient, fds[1], "ow HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    CHECK(startsWith(response, "HTTP/1.1 404 "));
+    CHECK(contains(g_accessLog.str(), "\"GET /slow HTTP/1.1\" 404 "));
+    delete patient;
+    close(fds[1]);
+
+    CHECK(connectPair(fds));
+    Client* stalled = makeClient(fds[0], g_servers);
+    CHECK(endsWith(exchange(*stalled, fds[1], whole), MAIN_PAGE));
+    stalled->handleTimeout();
+    CHECK(stalled->getState() == Client::WRITING);
+    stalled->writeOnce();
+    CHECK(startsWith(receiveText(fds[1]), "HTTP/1.1 408 "));
+    CHECK(stalled->getState() == Client::CLOSING);
+    delete stalled;
+    close(fds[1]);
+}
+
+// A connection that waits for its next request closes without a word when the timeout comes.
+static void testIdleKeepAliveConnection()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    exchange(*client, fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    g_accessLog.str("");
+    client->handleTimeout();
+    CHECK(client->getState() == Client::CLOSING);
+    CHECK(g_accessLog.str().empty());
+    CHECK(receiveText(fds[1]).empty());
+    delete client;
+    close(fds[1]);
+}
+
+// After a refused request nothing that follows can be trusted, so the rest is not answered.
+static void testPipelinedInvalidRequest()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    sendText(fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\n\r\nHELLO\r\n\r\n"
+                     "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    client->readOnce();
+    client->writeOnce();
+    CHECK(client->getState() == Client::WRITING);
+    CHECK(endsWith(receiveText(fds[1]), MAIN_PAGE));
+    client->writeOnce();
+    CHECK(client->getState() == Client::DRAINING);
+    const std::string response = receiveText(fds[1]);
+    CHECK(startsWith(response, "HTTP/1.1 400 "));
+    CHECK(contains(response, "\r\nConnection: close\r\n"));
+    delete client;
+    close(fds[1]);
+}
+
+// "Connection: close" is the last request of the connection, whatever came after it.
+static void testNothingAnsweredAfterClose()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    sendText(fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                     "GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    client->readOnce();
+    client->writeOnce();
+    CHECK(client->getState() == Client::CLOSING);
+    CHECK(endsWith(receiveText(fds[1]), MAIN_PAGE));
+    CHECK(receiveText(fds[1]).empty());
+    delete client;
+    close(fds[1]);
+}
+
+// A route belongs to one request. The location of the last request has a custom 400 page; a
+// new request refused before its headers are in has no location yet and gets the default page.
+static void testRouteEndsWithTheRequest()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    exchange(*client, fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    const std::string response = exchange(*client, fds[1], "HELLO\r\n\r\n");
+    CHECK(contains(response, "<title>400 Bad Request</title>"));
+    delete client;
+    close(fds[1]);
+
+    // After routing, the same refusal uses the page of the location.
+    const std::string routed = answerTo("POST / HTTP/1.1\r\nHost: localhost\r\n"
+                                        "Transfer-Encoding: chunked\r\n\r\nnot-a-size\r\n");
+    CHECK(startsWith(routed, "HTTP/1.1 400 "));
+    CHECK(endsWith(routed, CUSTOM_400_PAGE));
+}
+
+// A client may still be sending the rest of a refused request. Only our side closes: it sees
+// the end of the answer, and what it still sends is dropped instead of causing a reset.
+static void testDrainAfterRefusedRequest()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    const std::string response =
+        exchange(*client, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\n\r\n");
+    CHECK(startsWith(response, "HTTP/1.1 413 "));
+    CHECK(client->getState() == Client::DRAINING);
+    char byte = 0;
+    CHECK(recv(fds[1], &byte, 1, MSG_DONTWAIT) == 0);   // the end of the stream
+
+    g_accessLog.str("");
+    sendText(fds[1], "hello world");
+    client->readOnce();
+    CHECK(client->getState() == Client::DRAINING);
+    CHECK(g_accessLog.str().empty());                   // dropped, not parsed
+
+    close(fds[1]);
+    client->readOnce();
+    CHECK(client->getState() == Client::CLOSING);
+    delete client;
+}
+
+// Draining has its own short limit. A client that keeps sending does not move it, and the end
+// of it closes the connection without another answer.
+static void testDrainTimeout()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    exchange(*client, fds[1], "HELLO\r\n\r\n");
+    CHECK(client->getState() == Client::DRAINING);
+    const std::time_t sent = std::time(NULL);
+    CHECK(!client->isTimedOut(sent + 3));
+    CHECK(client->isTimedOut(sent + 5));
+
+    while (std::time(NULL) == sent)
+        poll(NULL, 0, 10);   // the clock must move for the deadline to be able to move
+    sendText(fds[1], "more bytes");
+    client->readOnce();
+    CHECK(client->isTimedOut(sent + 5));
+
+    g_accessLog.str("");
+    client->handleTimeout();
+    CHECK(client->getState() == Client::CLOSING);
+    CHECK(g_accessLog.str().empty());
+    delete client;
+    close(fds[1]);
+}
+
+// The client waits for "100 Continue" before it sends the body (curl does for 1 MB and more).
+// It is not the answer yet: it is not logged, and the request goes on after it.
+static void testExpectContinue()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    const std::string response = exchange(*client, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\n"
+                                          "Content-Length: 5\r\nExpect: 100-continue\r\n\r\n");
+    CHECK(response == "HTTP/1.1 100 Continue\r\n\r\n");
+    CHECK(g_accessLog.str().empty());
+    CHECK(client->getState() == Client::READING);
+
+    const std::string answer = exchange(*client, fds[1], "hello");
+    CHECK(startsWith(answer, "HTTP/1.1 405 "));
+    CHECK(client->getState() == Client::READING);
+    CHECK(endsWith(exchange(*client, fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"), MAIN_PAGE));
+    delete client;
+    close(fds[1]);
+
+    // The letter case of the value does not matter, and chunked bodies wait the same way.
+    CHECK(answerTo("POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n"
+                   "Expect: 100-Continue\r\n\r\n") == "HTTP/1.1 100 Continue\r\n\r\n");
+}
+
+// Nobody waits in these cases, so the final answer comes at once.
+static void testExpectContinueNotNeeded()
+{
+    const std::string expect = "Expect: 100-continue\r\n\r\n";
+    int               fds[2];
+
+    // The body is refused: the client must not send it at all.
+    CHECK(connectPair(fds));
+    Client* refused = makeClient(fds[0], g_servers);
+    CHECK(startsWith(exchange(*refused, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\n"
+                              + expect), "HTTP/1.1 413 "));
+    CHECK(refused->getState() == Client::DRAINING);
+    delete refused;
+    close(fds[1]);
+
+    // The body is already here, and the next request starts clean after the answer.
+    CHECK(connectPair(fds));
+    Client* complete = makeClient(fds[0], g_servers);
+    CHECK(startsWith(exchange(*complete, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n"
+                              + expect + "hello"), "HTTP/1.1 405 "));
+    CHECK(endsWith(exchange(*complete, fds[1], "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"), MAIN_PAGE));
+    delete complete;
+    close(fds[1]);
+
+    // There is no body.
+    CHECK(startsWith(answerTo("GET / HTTP/1.1\r\nHost: localhost\r\n" + expect), "HTTP/1.1 200 "));
+
+    // HTTP/1.0 ignores the header: no answer until the body has come.
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    sendText(fds[1], "POST / HTTP/1.0\r\nContent-Length: 5\r\n" + expect);
+    client->readOnce();
+    CHECK(client->getState() == Client::READING);
+    delete client;
+    close(fds[1]);
+}
+
+// A client that got "100 Continue" and then sends nothing is a half-received request.
+static void testTimeoutAfterContinue()
+{
+    int fds[2];
+    CHECK(connectPair(fds));
+    Client* client = makeClient(fds[0], g_servers);
+    exchange(*client, fds[1], "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n"
+                              "Expect: 100-continue\r\n\r\n");
+    client->handleTimeout();
+    CHECK(client->getState() == Client::WRITING);
+    client->writeOnce();
+    CHECK(startsWith(receiveText(fds[1]), "HTTP/1.1 408 "));
+    CHECK(client->getState() == Client::CLOSING);
     delete client;
     close(fds[1]);
 }
@@ -353,6 +699,20 @@ int main()
     testBodyOverTheLimit();
     testBodyInPieces();
     testWithoutServers();
+    testKeepAlive();
+    testKeepAliveInHttp10();
+    testPipelining();
+    testPipelinedAfterBody();
+    testPipelinedPartialRequest();
+    testIdleKeepAliveConnection();
+    testPipelinedInvalidRequest();
+    testNothingAnsweredAfterClose();
+    testRouteEndsWithTheRequest();
+    testDrainAfterRefusedRequest();
+    testDrainTimeout();
+    testExpectContinue();
+    testExpectContinueNotNeeded();
+    testTimeoutAfterContinue();
     testClientHangsUp();
     testClientGoneWhileWriting();
     testTimeoutClock();

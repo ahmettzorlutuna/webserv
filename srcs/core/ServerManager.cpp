@@ -105,9 +105,10 @@ void ServerManager::buildPollSet()
         _poller.add(it->first, POLLIN);
     for (std::map<int, Client*>::const_iterator it = _clients.begin(); it != _clients.end(); ++it)
     {
-        if (it->second->getState() == Client::READING)
+        const Client::State state = it->second->getState();
+        if (state == Client::READING || state == Client::DRAINING)
             _poller.add(it->first, POLLIN);
-        else if (it->second->getState() == Client::WRITING)
+        else if (state == Client::WRITING)
             _poller.add(it->first, POLLOUT);   // only while there is something to send
     }
 }
@@ -169,9 +170,10 @@ void ServerManager::acceptClient(ListenSocket& listener)
 void ServerManager::handleClientEvent(Client& client, short revents)
 {
     const Client::State state = client.getState();
+    const bool          reading = (state == Client::READING || state == Client::DRAINING);
     if (revents & (POLLERR | POLLNVAL))
         client.markClosing();
-    else if (state == Client::READING && (revents & (POLLIN | POLLHUP)))
+    else if (reading && (revents & (POLLIN | POLLHUP)))
         client.readOnce();      // recv() returns 0 when the client hung up
     else if (state == Client::WRITING && (revents & POLLHUP))
         client.markClosing();   // nobody is left to read the response
