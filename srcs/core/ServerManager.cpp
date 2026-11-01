@@ -30,7 +30,7 @@ namespace
 }
 
 ServerManager::ServerManager(const std::vector<ServerConfig>& servers)
-    : _servers(servers), _listeners(), _clients(), _poller()
+    : _servers(servers), _listeners(), _clients(), _poller(), _acceptFailed(false)
 {
     // The destructor does not run when a constructor throws, so clean up here.
     try
@@ -116,11 +116,16 @@ ListenSocket* ServerManager::openListener(const ListenAddress& address)
 // Rebuilt every iteration from the current state, so a closed fd is never polled.
 void ServerManager::buildPollSet()
 {
+    // accept() fails when the fd limit is reached, and the waiting connection keeps the
+    // listener readable: with POLLIN, poll() would return at once, again and again, at 100%
+    // CPU. So after a failure one poll() waits for the clients or the timeout instead.
+    const short listenerEvents = _acceptFailed ? 0 : POLLIN;
+    _acceptFailed = false;
     _poller.clear();
     try
     {
         for (std::map<int, ListenSocket*>::const_iterator it = _listeners.begin(); it != _listeners.end(); ++it)
-            _poller.add(it->first, POLLIN);
+            _poller.add(it->first, listenerEvents);
         for (std::map<int, Client*>::const_iterator it = _clients.begin(); it != _clients.end(); ++it)
         {
             const Client::State state = it->second->getState();
@@ -172,7 +177,10 @@ void ServerManager::acceptClient(ListenSocket& listener)
     ConnectionInfo info;
     const int      fd = listener.acceptClient(info.remoteAddress);
     if (fd == -1)
+    {
+        _acceptFailed = true;
         return;
+    }
     info.serverPort = listener.getAddress().port;
 
     Client* client = NULL;

@@ -41,6 +41,7 @@ private:
     std::map<int, ListenSocket*>    _listeners;   // fd -> listening socket
     std::map<int, Client*>          _clients;     // fd -> client
     Poller                          _poller;
+    bool                            _acceptFailed;   // the listeners sit out the next poll()
 };
 
 #endif

@@ -3,6 +3,8 @@
 //   make && c++ -Wall -Wextra -Werror -std=c++98 -I srcs -I tests/unit
 //       tests/unit/server_manager_test.cpp $(ls srcs/*/*.cpp)
 //       -o obj/server_manager_test && ./obj/server_manager_test
+// Not for valgrind: it brings its own operator new and refuses setrlimit(). Run valgrind on
+// the server itself.
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -16,7 +18,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <new>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -24,13 +28,18 @@
 #include "core/ServerManager.hpp"
 #include "core/Signals.hpp"
 #include "utils/FileUtils.hpp"
+#include "utils/StringUtils.hpp"
 
 const int TEST_PORT = 48081;
 // The site is built in a scratch directory under obj/ (which is not committed).
 static const char* const ROOT_DIR = "obj/server_manager_test_tmp";
 static const char* const PAGE_PATH = "obj/server_manager_test_tmp/index.html";
 static const char* const OK_LINE = "HTTP/1.1 200 OK";
+static const char* const CLOSED = "closed";
 const rlim_t NO_FD_LIMIT = 0;
+// 0, 1, 2 and the listening socket leave room for 12 clients.
+const rlim_t SMALL_FD_LIMIT = 16;
+const size_t MORE_CLIENTS_THAN_FDS = 40;
 
 // SIGUSR1 and SIGUSR2 switch this in the server: while it is set, memory is "out".
 static volatile std::sig_atomic_t g_outOfMemory = 0;
@@ -119,8 +128,8 @@ static int connectToServer()
     return -1;
 }
 
-// Sends one request and returns the first line of the answer: "" if the connection is closed
-// instead, or if nothing comes for 3 seconds.
+// Sends one request and returns the first line of the answer: CLOSED if the server closes the
+// connection instead, "" if nothing comes for 3 seconds.
 static std::string askForPage(int fd)
 {
     const std::string request = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
@@ -130,11 +139,13 @@ static std::string askForPage(int fd)
     entry.fd = fd;
     entry.events = POLLIN;
     entry.revents = 0;
-    if (send(fd, request.data(), request.size(), 0) == -1 || poll(&entry, 1, 3000) <= 0)
+    if (send(fd, request.data(), request.size(), 0) == -1)
+        return CLOSED;
+    if (poll(&entry, 1, 3000) <= 0)
         return "";
     const ssize_t received = recv(fd, buffer, sizeof(buffer), 0);
     if (received <= 0)
-        return "";
+        return CLOSED;
     const std::string answer(buffer, static_cast<size_t>(received));
     return answer.substr(0, answer.find("\r\n"));
 }
@@ -175,12 +186,51 @@ static void testOutOfMemory()
 
     kill(pid, SIGUSR1);
     poll(NULL, 0, 50);                       // the signal reaches the server
-    CHECK(askForPage(connected).empty());    // its request cannot be stored: closed
+    CHECK(askForPage(connected) == CLOSED);  // no memory to store its request
     close(connected);
-    CHECK(askForPageOnce().empty());         // no memory for a new Client: closed
+    CHECK(askForPageOnce() == CLOSED);       // no memory for a new Client
 
     kill(pid, SIGUSR2);
     poll(NULL, 0, 50);
+    CHECK(askForPageOnce() == OK_LINE);
+    CHECK(stopServer(pid));
+}
+
+// The CPU time the process used so far, in clock ticks (100 per second). In /proc/<pid>/stat
+// they are the 14th and 15th fields, and the name in field 2 may hold spaces.
+static long cpuTicks(pid_t pid)
+{
+    std::ifstream file(("/proc/" + StringUtils::toString(pid) + "/stat").c_str());
+    std::string   line;
+    std::string   skipped;
+    long          userTicks = 0;
+    long          systemTicks = 0;
+
+    std::getline(file, line);
+    std::istringstream fields(line.substr(line.rfind(')') + 1));
+    for (int field = 3; field <= 13; ++field)
+        fields >> skipped;
+    fields >> userTicks >> systemTicks;
+    return userTicks + systemTicks;
+}
+
+// At the fd limit accept() fails, and the waiting connections keep the listening socket
+// readable. That must not become a busy loop, and they get in as soon as fds are free.
+static void testFdLimit()
+{
+    const pid_t      pid = startServer(SMALL_FD_LIMIT);
+    std::vector<int> clients;
+
+    for (size_t i = 0; i < MORE_CLIENTS_THAN_FDS && (i == 0 || clients.back() != -1); ++i)
+        clients.push_back(connectToServer());
+    CHECK(clients.back() != -1);
+    poll(NULL, 0, 200);                      // the server reaches its limit
+    const long ticksBefore = cpuTicks(pid);
+    poll(NULL, 0, 1000);
+    CHECK(cpuTicks(pid) - ticksBefore < 20);   // a busy loop would use about 100
+
+    for (size_t i = 0; i < clients.size(); ++i)
+        close(clients[i]);
     CHECK(askForPageOnce() == OK_LINE);
     CHECK(stopServer(pid));
 }
@@ -193,6 +243,7 @@ int main()
     FileUtils::writeFile(PAGE_PATH, "<h1>page</h1>\n");
 
     testOutOfMemory();
+    testFdLimit();
 
     std::remove(PAGE_PATH);
     rmdir(ROOT_DIR);
