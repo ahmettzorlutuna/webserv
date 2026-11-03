@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -90,6 +91,11 @@ int ListenSocket::acceptClient(std::string& remoteAddress) const
         close(fd);
         return -1;
     }
+    // Nagle would hold a small response back until the client acknowledges the one before
+    // it: pipelined answers on a keep-alive connection would wait 40 ms each time. Only
+    // speed depends on it, so a failure is not a reason to drop the client.
+    const int on = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
     remoteAddress = ipToString(ntohl(clientAddress.sin_addr.s_addr));
     return fd;
 }

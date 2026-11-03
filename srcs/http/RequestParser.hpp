@@ -27,6 +27,7 @@ public:
     void               setBodyLimit(size_t maxBytes);  // 0 = unlimited
     int                getErrorStatus() const;         // 400, 411, 413, 414, 431, 501 or 505
     const HttpRequest& getRequest() const;
+    bool               isIdle() const;                 // no byte of a request has arrived yet
     void               reset();                        // prepare for the next request
 
 private:
