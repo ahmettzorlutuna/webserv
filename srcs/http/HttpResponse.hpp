@@ -48,6 +48,7 @@ private:
     typedef std::vector<std::pair<std::string, std::string> > HeaderList;
 
     bool hasHeader(const std::string& name) const;   // names are case-insensitive
+    bool hasNoBody() const;                          // the status forbids a body (204)
 
     int         _status;
     HeaderList  _headers;

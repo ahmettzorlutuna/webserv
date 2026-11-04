@@ -40,6 +40,7 @@ HTTP_SRCS       := http/ConnectionInfo.cpp \
                    http/StatusCodes.cpp
 
 HANDLER_SRCS    := handlers/StaticFileHandler.cpp \
+                   handlers/DeleteHandler.cpp \
                    handlers/UploadHandler.cpp
 
 CGI_SRCS        := cgi/CgiProcess.cpp
