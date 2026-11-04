@@ -8,6 +8,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "utils/StringUtils.hpp"
+
 namespace
 {
     // Asks the operating system about `path`. False when it does not exist or cannot be
@@ -48,6 +50,23 @@ namespace FileUtils
         if (directory[directory.size() - 1] == '/')
             return directory + name;
         return directory + "/" + name;
+    }
+
+    std::string findFreeName(const std::string& directory, const std::string& name,
+                             size_t maxAttempts)
+    {
+        if (!exists(joinPath(directory, name)))
+            return name;
+        const std::string extension = getExtension(name);
+        const std::string stem = name.substr(0, name.size() - extension.size());
+
+        for (size_t attempt = 1; attempt <= maxAttempts; ++attempt)
+        {
+            const std::string candidate = stem + "_" + StringUtils::toString(attempt) + extension;
+            if (!exists(joinPath(directory, candidate)))
+                return candidate;
+        }
+        return "";
     }
 
     std::string getExtension(const std::string& path)

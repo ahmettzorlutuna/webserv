@@ -165,6 +165,56 @@ static void testJoinPath()
     CHECK(FileUtils::joinPath("docs", "") == "docs/");
 }
 
+static void testFindFreeName()
+{
+    const std::string dir = inTestDir("freenames");
+    mkdir(dir.c_str(), 0755);
+
+    // A name nobody uses is returned as it is.
+    CHECK(FileUtils::findFreeName(dir, "photo.png", 100) == "photo.png");
+
+    // A taken name gets _1, _2, ... before the extension.
+    FileUtils::writeFile(inTestDir("freenames/photo.png"), "1");
+    CHECK(FileUtils::findFreeName(dir, "photo.png", 100) == "photo_1.png");
+    FileUtils::writeFile(inTestDir("freenames/photo_1.png"), "2");
+    CHECK(FileUtils::findFreeName(dir, "photo.png", 100) == "photo_2.png");
+    FileUtils::writeFile(inTestDir("freenames/photo_3.png"), "4");        // a gap is filled first
+    CHECK(FileUtils::findFreeName(dir, "photo.png", 100) == "photo_2.png");
+
+    // Without an extension, with several dots, hidden names, a trailing dot.
+    FileUtils::writeFile(inTestDir("freenames/data"), "x");
+    CHECK(FileUtils::findFreeName(dir, "data", 100) == "data_1");
+    FileUtils::writeFile(inTestDir("freenames/a.tar.gz"), "x");
+    CHECK(FileUtils::findFreeName(dir, "a.tar.gz", 100) == "a.tar_1.gz");
+    FileUtils::writeFile(inTestDir("freenames/.env"), "x");
+    CHECK(FileUtils::findFreeName(dir, ".env", 100) == ".env_1");
+    FileUtils::writeFile(inTestDir("freenames/x."), "x");
+    CHECK(FileUtils::findFreeName(dir, "x.", 100) == "x_1.");
+
+    // A directory with that name counts as taken too.
+    mkdir(inTestDir("freenames/folder").c_str(), 0755);
+    CHECK(FileUtils::findFreeName(dir, "folder", 100) == "folder_1");
+
+    // Not endless: when the attempts run out the answer is "".
+    FileUtils::writeFile(inTestDir("freenames/photo_2.png"), "3");
+    FileUtils::writeFile(inTestDir("freenames/photo_4.png"), "5");
+    CHECK(FileUtils::findFreeName(dir, "photo.png", 4) == "");           // _1 .. _4 are all taken
+    CHECK(FileUtils::findFreeName(dir, "photo.png", 5) == "photo_5.png");
+    CHECK(FileUtils::findFreeName(dir, "photo.png", 0) == "");           // taken, no attempts left
+
+    std::remove(inTestDir("freenames/photo.png").c_str());
+    std::remove(inTestDir("freenames/photo_1.png").c_str());
+    std::remove(inTestDir("freenames/photo_2.png").c_str());
+    std::remove(inTestDir("freenames/photo_3.png").c_str());
+    std::remove(inTestDir("freenames/photo_4.png").c_str());
+    std::remove(inTestDir("freenames/data").c_str());
+    std::remove(inTestDir("freenames/a.tar.gz").c_str());
+    std::remove(inTestDir("freenames/.env").c_str());
+    std::remove(inTestDir("freenames/x.").c_str());
+    rmdir(inTestDir("freenames/folder").c_str());
+    rmdir(dir.c_str());
+}
+
 // Every byte value, including '\0', "\r\n" and bytes above 127, twice over.
 static std::string binarySample()
 {
@@ -276,6 +326,7 @@ int main()
     testWriteFile();
     testBinaryRoundTrip();
     testListDirectory();
+    testFindFreeName();
     removeTestFiles();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;

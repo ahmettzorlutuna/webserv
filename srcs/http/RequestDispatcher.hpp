@@ -6,6 +6,7 @@
 #include "cgi/CgiRequest.hpp"
 #include "config/LocationConfig.hpp"
 #include "handlers/StaticFileHandler.hpp"
+#include "handlers/UploadHandler.hpp"
 #include "http/ConnectionInfo.hpp"
 #include "http/HttpRequest.hpp"
 #include "http/HttpResponse.hpp"
@@ -47,6 +48,7 @@ private:
 
     // The handlers are stateless, so copying a dispatcher has nothing to copy for them.
     StaticFileHandler _staticFileHandler;
+    UploadHandler     _uploadHandler;
 };
 
 #endif

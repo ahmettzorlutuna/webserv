@@ -56,7 +56,9 @@ HttpResponse RequestDispatcher::respond(const HttpRequest& request, const RouteR
     // TODO(phase 3, http): run a CGI script when the extension asks for it.
     if (method == "GET" || method == "HEAD")
         return _staticFileHandler.handle(request, route);
-    // TODO(phase 3, http): POST (UploadHandler) and DELETE (DeleteHandler).
+    if (method == "POST")
+        return _uploadHandler.handle(request, route);
+    // TODO(phase 3, http): DELETE (DeleteHandler).
     return makeError(501, location);
 }
 

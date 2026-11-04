@@ -23,11 +23,23 @@ static std::string inRoot(const std::string& name)
     return std::string(ROOT_DIR) + "/" + name;
 }
 
+// Whatever the upload tests stored in the "uploads" directory.
+static void clearUploads()
+{
+    std::vector<std::string> names;
+
+    FileUtils::listDirectory(inRoot("uploads"), names);
+    for (size_t i = 0; i < names.size(); ++i)
+        std::remove(inRoot("uploads/" + names[i]).c_str());
+}
+
 static void removeTestFiles()
 {
+    clearUploads();
     std::remove(inRoot("hello.txt").c_str());
     std::remove(inRoot("docs/index.html").c_str());
     rmdir(inRoot("docs").c_str());
+    rmdir(inRoot("uploads").c_str());
     rmdir(ROOT_DIR);
 }
 
@@ -37,6 +49,7 @@ static void createTestFiles()
     mkdir("obj", 0755);
     mkdir(ROOT_DIR, 0755);
     mkdir(inRoot("docs").c_str(), 0755);
+    mkdir(inRoot("uploads").c_str(), 0755);
     FileUtils::writeFile(inRoot("hello.txt"), "hello\n");
     FileUtils::writeFile(inRoot("docs/index.html"), "<h1>docs</h1>");
 }
@@ -169,12 +182,80 @@ static void testMethodsThatAreNotAllowed()
     CHECK(hasHeaderLine(get.response, "Allow: POST"));
 }
 
-static void testPostAndDeleteAreNotImplementedYet()
+// A location that takes uploads: it lives at /up and stores into the "uploads" directory.
+static LocationConfig uploadSite()
+{
+    LocationConfig location = siteAllowing("GET", "POST", "DELETE");
+
+    location.setPath("/up");
+    location.setUploadStore(inRoot("uploads"));
+    return location;
+}
+
+static DispatchResult dispatchPost(const LocationConfig& location, const std::string& uri,
+                                   const std::string& body, const std::string& contentType)
+{
+    const RequestDispatcher dispatcher;
+    HttpRequest request = makeRequest("POST", uri);
+
+    request.setHeader("Content-Type", contentType);
+    request.setBody(body);
+    return dispatcher.dispatch(request, makeRoute(&location, inRoot("uploads")), ConnectionInfo());
+}
+
+static void testPostStoresAnUpload()
+{
+    clearUploads();
+    const LocationConfig location = uploadSite();
+
+    const DispatchResult raw = dispatchPost(location, "/up/notes.txt", "hello", "text/plain");
+    CHECK(!raw.startCgi);
+    CHECK(raw.response.getStatus() == 201);
+    CHECK(hasHeaderLine(raw.response, "Location: /up/notes.txt"));
+    std::string stored;
+    CHECK(FileUtils::readFile(inRoot("uploads/notes.txt"), stored) && stored == "hello");
+
+    const std::string form = "--XYZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\""
+                             "\r\nContent-Type: image/png\r\n\r\nPNG\r\n--XYZ--\r\n";
+    const DispatchResult multipart = dispatchPost(location, "/up", form,
+                                                  "multipart/form-data; boundary=XYZ");
+    CHECK(multipart.response.getStatus() == 201);
+    CHECK(FileUtils::readFile(inRoot("uploads/a.png"), stored) && stored == "PNG");
+    clearUploads();
+}
+
+static void testPostWithoutAnUploadStoreIsRefused()
+{
+    clearUploads();
+    const LocationConfig location = siteAllowing("GET", "POST");        // no upload_store
+
+    const DispatchResult result = dispatchPost(location, "/x.txt", "data", "text/plain");
+    CHECK(result.response.getStatus() == 405);
+    CHECK(result.response.serialize().find("Allow:") == std::string::npos);
+}
+
+static void testOnlyPostReachesTheUploadHandler()
+{
+    clearUploads();
+    const LocationConfig location = uploadSite();
+
+    // HEAD and GET are answered from the store as files; nothing is created by them.
+    CHECK(dispatchTo(location, "HEAD", "/up/new.txt", inRoot("uploads/new.txt"))
+              .response.getStatus() == 404);
+    CHECK(dispatchTo(location, "GET", "/up/new.txt", inRoot("uploads/new.txt"))
+              .response.getStatus() == 404);
+    // A POST that the location does not allow never gets to the handler.
+    const LocationConfig getOnly = siteAllowing("GET");
+    CHECK(dispatchPost(getOnly, "/up/x.txt", "data", "text/plain").response.getStatus() == 405);
+    std::vector<std::string> names;
+    FileUtils::listDirectory(inRoot("uploads"), names);
+    CHECK(names.empty());
+}
+
+static void testDeleteIsNotImplementedYet()
 {
     const LocationConfig location = siteAllowing("GET", "POST", "DELETE");
 
-    CHECK(dispatchTo(location, "POST", "/hello.txt", inRoot("hello.txt")).response.getStatus()
-          == 501);
     CHECK(dispatchTo(location, "DELETE", "/hello.txt", inRoot("hello.txt")).response.getStatus()
           == 501);
 }
@@ -220,7 +301,10 @@ int main()
     testGetServesTheStaticSite();
     testHeadIsAGetWithoutBody();
     testMethodsThatAreNotAllowed();
-    testPostAndDeleteAreNotImplementedYet();
+    testPostStoresAnUpload();
+    testPostWithoutAnUploadStoreIsRefused();
+    testOnlyPostReachesTheUploadHandler();
+    testDeleteIsNotImplementedYet();
     testRedirects();
     testMissingLocationIsAnInternalError();
     removeTestFiles();

@@ -1,6 +1,7 @@
 #ifndef FILEUTILS_HPP
 #define FILEUTILS_HPP
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,13 @@ namespace FileUtils
     // Puts a name after a directory with exactly one slash between them:
     // ("docs", "a.txt") and ("docs/", "a.txt") both give "docs/a.txt".
     std::string joinPath(const std::string& directory, const std::string& name);
+
+    // A name for a new file in `directory` that is not taken yet, so that nothing is ever
+    // overwritten: "photo.png" if it is free, else "photo_1.png", "photo_2.png", ... (the
+    // extension stays last). Returns "" when the first `maxAttempts` numbered names are
+    // taken too. Anything counts as taken: a file, a directory...
+    std::string findFreeName(const std::string& directory, const std::string& name,
+                             size_t maxAttempts);
 
     // The last ".xyz" of the file name, with the dot: "/a/b.tar.gz" -> ".gz".
     // Empty when there is none. A dot in a directory name ("/a.b/c") or at the start of the
