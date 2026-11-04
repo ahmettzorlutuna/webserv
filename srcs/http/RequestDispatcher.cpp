@@ -58,7 +58,8 @@ HttpResponse RequestDispatcher::respond(const HttpRequest& request, const RouteR
         return _staticFileHandler.handle(request, route);
     if (method == "POST")
         return _uploadHandler.handle(request, route);
-    // TODO(phase 3, http): DELETE (DeleteHandler).
+    if (method == "DELETE")
+        return _deleteHandler.handle(request, route);
     return makeError(501, location);
 }
 

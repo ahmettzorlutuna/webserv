@@ -37,6 +37,7 @@ static void removeTestFiles()
 {
     clearUploads();
     std::remove(inRoot("hello.txt").c_str());
+    std::remove(inRoot("victim.txt").c_str());
     std::remove(inRoot("docs/index.html").c_str());
     rmdir(inRoot("docs").c_str());
     rmdir(inRoot("uploads").c_str());
@@ -252,12 +253,32 @@ static void testOnlyPostReachesTheUploadHandler()
     CHECK(names.empty());
 }
 
-static void testDeleteIsNotImplementedYet()
+static void testDeleteRemovesAFile()
 {
     const LocationConfig location = siteAllowing("GET", "POST", "DELETE");
+    FileUtils::writeFile(inRoot("victim.txt"), "bye");
 
-    CHECK(dispatchTo(location, "DELETE", "/hello.txt", inRoot("hello.txt")).response.getStatus()
-          == 501);
+    const DispatchResult removed =
+        dispatchTo(location, "DELETE", "/victim.txt", inRoot("victim.txt"));
+    CHECK(removed.response.getStatus() == 204);
+    CHECK(removed.response.getBody().empty());
+    CHECK(!removed.startCgi);
+    CHECK(!FileUtils::exists(inRoot("victim.txt")));
+    CHECK(dispatchTo(location, "DELETE", "/victim.txt", inRoot("victim.txt")).response.getStatus()
+          == 404);
+    CHECK(dispatchTo(location, "DELETE", "/docs", inRoot("docs")).response.getStatus() == 403);
+    CHECK(FileUtils::isDirectory(inRoot("docs")));
+}
+
+static void testDeleteNeedsThePermissionOfTheLocation()
+{
+    const LocationConfig location = siteAllowing("GET", "POST");        // no DELETE
+    const DispatchResult refused =
+        dispatchTo(location, "DELETE", "/hello.txt", inRoot("hello.txt"));
+
+    CHECK(refused.response.getStatus() == 405);
+    CHECK(hasHeaderLine(refused.response, "Allow: GET, HEAD, POST"));
+    CHECK(FileUtils::exists(inRoot("hello.txt")));                       // nothing was removed
 }
 
 static void testRedirects()
@@ -304,7 +325,8 @@ int main()
     testPostStoresAnUpload();
     testPostWithoutAnUploadStoreIsRefused();
     testOnlyPostReachesTheUploadHandler();
-    testDeleteIsNotImplementedYet();
+    testDeleteRemovesAFile();
+    testDeleteNeedsThePermissionOfTheLocation();
     testRedirects();
     testMissingLocationIsAnInternalError();
     removeTestFiles();
