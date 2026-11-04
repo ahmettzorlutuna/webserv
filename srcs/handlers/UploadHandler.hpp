@@ -21,6 +21,12 @@ private:
     // the location ("/uploads/notes.txt" -> "notes.txt"); a generated name is used when the
     // path names no file or the name is not usable.
     HttpResponse saveRawBody(const HttpRequest& request, const RouteResult& route) const;
+
+    // A multipart/form-data body (a browser form, `curl -F`): every part that has a file name
+    // is a file, the form fields are ignored. The name the client sent is reduced to its last
+    // part. If one file cannot be stored, the files of the same request are removed again and
+    // the answer is 500; a form without any file, or a broken body, is a 400.
+    HttpResponse saveForm(const HttpRequest& request, const RouteResult& route) const;
 };
 
 #endif

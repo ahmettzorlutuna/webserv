@@ -1,12 +1,14 @@
 #include "handlers/UploadHandler.hpp"
 
 #include <cstddef>
+#include <cstdio>
 #include <ctime>
 #include <string>
 #include <vector>
 
 #include "config/LocationConfig.hpp"
 #include "http/ErrorPages.hpp"
+#include "http/Multipart.hpp"
 #include "utils/FileUtils.hpp"
 #include "utils/StringUtils.hpp"
 
@@ -50,10 +52,42 @@ namespace
         return FileUtils::getBasename(requestPath.substr(prefix.size()));
     }
 
+    // The file name of a multipart part: what the client sent, reduced to its last part, so
+    // "../../etc/passwd" gives "passwd" and "C:\fakepath\a.txt" (old browsers) gives "a.txt".
+    // "" when nothing usable is left.
+    std::string cleanedFileName(const std::string& sent)
+    {
+        const std::string::size_type separatorPos = sent.find_last_of("/\\");
+        const std::string name = (separatorPos == std::string::npos)
+                                     ? sent : sent.substr(separatorPos + 1);
+
+        return isUsableFileName(name) ? name : "";
+    }
+
     // "upload_1700000000": when two uploads share a second, findFreeName() separates them.
     std::string generatedFileName()
     {
         return "upload_" + StringUtils::toString(std::time(NULL));
+    }
+
+    // Stores `data` under `wantedName` or, when that name is taken, under a free one. The name
+    // it ended up with is added to `saved`. False when no name is free or the write fails.
+    bool storeFile(const std::string& store, const std::string& wantedName,
+                   const std::string& data, std::vector<std::string>& saved)
+    {
+        const std::string name = FileUtils::findFreeName(store, wantedName, MAX_RENAME_ATTEMPTS);
+
+        if (name.empty() || !FileUtils::writeFile(FileUtils::joinPath(store, name), data))
+            return false;
+        saved.push_back(name);
+        return true;
+    }
+
+    // A request that fails must not leave a half upload behind: takes its files back.
+    void removeStored(const std::string& store, const std::vector<std::string>& saved)
+    {
+        for (size_t i = 0; i < saved.size(); ++i)
+            std::remove(FileUtils::joinPath(store, saved[i]).c_str());
     }
 
     // The 201 answer: a Location header for the first file and a page listing all of them.
@@ -110,10 +144,37 @@ HttpResponse UploadHandler::saveRawBody(const HttpRequest& request, const RouteR
         return ErrorPages::build(400, route.location);          // nothing to store
     if (!isUsableFileName(name))
         name = generatedFileName();
-    name = FileUtils::findFreeName(store, name, MAX_RENAME_ATTEMPTS);
-    if (name.empty() || !FileUtils::writeFile(FileUtils::joinPath(store, name), request.getBody()))
+    if (!storeFile(store, name, request.getBody(), saved))
         return ErrorPages::build(500, route.location);
-    saved.push_back(name);
+    return createdResponse(route.location->getPath(), saved);
+}
+
+HttpResponse UploadHandler::saveForm(const HttpRequest& request, const RouteResult& route) const
+{
+    const std::string& store = route.location->getUploadStore();
+    std::vector<Multipart::Part> parts;
+    std::vector<std::string> saved;
+    std::string boundary;
+
+    if (!Multipart::findBoundary(request.getHeader("Content-Type"), boundary)
+        || !Multipart::parse(request.getBody(), boundary, parts))
+        return ErrorPages::build(400, route.location);
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        // Form fields are not files; a file chooser left empty sends filename="" and no data.
+        if (!parts[i].hasFileName || (parts[i].fileName.empty() && parts[i].data.empty()))
+            continue;
+        std::string name = cleanedFileName(parts[i].fileName);
+        if (name.empty())
+            name = generatedFileName();
+        if (!storeFile(store, name, parts[i].data, saved))
+        {
+            removeStored(store, saved);
+            return ErrorPages::build(500, route.location);
+        }
+    }
+    if (saved.empty())
+        return ErrorPages::build(400, route.location);          // the form held no file
     return createdResponse(route.location->getPath(), saved);
 }
 
@@ -131,8 +192,7 @@ HttpResponse UploadHandler::handle(const HttpRequest& request, const RouteResult
         return ErrorPages::build(500, route.location);          // a mistake in the configuration
     if (!FileUtils::isWritable(store))
         return ErrorPages::build(403, route.location);
-    // TODO(phase 3, http): multipart/form-data.
     if (isMultipart(request))
-        return ErrorPages::build(501, route.location);
+        return saveForm(request, route);
     return saveRawBody(request, route);
 }
