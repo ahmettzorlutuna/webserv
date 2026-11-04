@@ -217,6 +217,21 @@ static void testCopiesKeepTheHeadOnlyFlag()
     CHECK(!assigned.isHeadOnly());
 }
 
+static void testNoContentHasNoLengthAndNoBody()
+{
+    HttpResponse response;
+
+    response.setStatus(204);
+    response.setBody("must not be sent", "text/plain");
+    const std::string text = response.serialize();
+
+    CHECK(text.find("HTTP/1.1 204 No Content\r\n") == 0);
+    CHECK(text.find("Content-Length") == std::string::npos);    // RFC 9110: not in a 204
+    CHECK(text.find("must not be sent") == std::string::npos);
+    CHECK(text.find("Connection: ") != std::string::npos);
+    CHECK(text.substr(text.size() - 4) == "\r\n\r\n");          // headers end the message
+}
+
 int main()
 {
     testFormatDate();
@@ -230,6 +245,7 @@ int main()
     testHeadOnlyResponse();
     testHeadOnlyWithoutBodyOrWithAnErrorPage();
     testCopiesKeepTheHeadOnlyFlag();
+    testNoContentHasNoLengthAndNoBody();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;
 }

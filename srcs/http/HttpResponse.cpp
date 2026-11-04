@@ -120,6 +120,11 @@ std::string HttpResponse::formatDate(std::time_t time)
     return buffer;
 }
 
+bool HttpResponse::hasNoBody() const
+{
+    return _status == 204;
+}
+
 std::string HttpResponse::serialize() const
 {
     std::string result = "HTTP/1.1 " + StringUtils::toString(_status) + " "
@@ -133,7 +138,9 @@ std::string HttpResponse::serialize() const
             continue;
         result += _headers[i].first + ": " + _headers[i].second + "\r\n";
     }
-    result += "Content-Length: " + StringUtils::toString(_body.size()) + "\r\n";
+    // A 204 has no body and, by RFC 9110, no Content-Length either.
+    if (!hasNoBody())
+        result += "Content-Length: " + StringUtils::toString(_body.size()) + "\r\n";
     if (!hasHeader("Date"))
         result += "Date: " + formatDate(std::time(NULL)) + "\r\n";
     if (!hasHeader("Server"))
@@ -141,7 +148,7 @@ std::string HttpResponse::serialize() const
     result += _keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
     result += "\r\n";
     // An answer to HEAD has no body, even though Content-Length above counted it.
-    if (!_headOnly)
+    if (!_headOnly && !hasNoBody())
         result += _body;
     return result;
 }
