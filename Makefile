@@ -43,7 +43,8 @@ HANDLER_SRCS    := handlers/StaticFileHandler.cpp \
                    handlers/DeleteHandler.cpp \
                    handlers/UploadHandler.cpp
 
-CGI_SRCS        := cgi/CgiProcess.cpp
+CGI_SRCS        := cgi/CgiEnvironment.cpp \
+                   cgi/CgiProcess.cpp
 
 UTILS_SRCS      := utils/FileUtils.cpp \
                    utils/Logger.cpp \
