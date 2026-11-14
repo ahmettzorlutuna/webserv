@@ -2,8 +2,10 @@
 
 #include <cstddef>
 
+#include "cgi/CgiEnvironment.hpp"
 #include "cgi/CgiResponseParser.hpp"
 #include "http/ErrorPages.hpp"
+#include "utils/FileUtils.hpp"
 
 DispatchResult::DispatchResult()
     : startCgi(false), response(), cgi()
@@ -40,39 +42,76 @@ namespace
         response.setHeader("Location", location.getReturnTarget());
         return response;
     }
+
+    // A decision that is simply an answer, no CGI.
+    DispatchResult answerWith(const HttpResponse& response)
+    {
+        DispatchResult result;
+
+        result.response = response;
+        return result;
+    }
+
+    // The script of a CGI request: it has to be a readable file; then the core is asked to
+    // run it. A directory that is called "x.py" is no script.
+    DispatchResult startScript(const HttpRequest& request, const RouteResult& route,
+                               const ConnectionInfo& connection, const std::string& interpreter)
+    {
+        if (!FileUtils::isRegularFile(route.fsPath))
+            return answerWith(ErrorPages::build(404, route.location));
+        if (!FileUtils::isReadable(route.fsPath))
+            return answerWith(ErrorPages::build(403, route.location));
+
+        DispatchResult result;
+        result.startCgi = true;
+        result.cgi = CgiEnvironment::build(request, route, connection, interpreter);
+        return result;
+    }
 }
 
-HttpResponse RequestDispatcher::respond(const HttpRequest& request, const RouteResult& route) const
+DispatchResult RequestDispatcher::respond(const HttpRequest& request, const RouteResult& route,
+                                          const ConnectionInfo& connection) const
 {
     const LocationConfig* location = route.location;
-    const std::string& method = request.getMethod();
 
     // A Router always finds a location; a missing one is our own mistake, not the client's.
     if (location == NULL)
-        return makeError(500, NULL);
+        return answerWith(makeError(500, NULL));
     if (location->getReturnCode() != 0)
-        return makeRedirect(*location);
-    if (!location->isMethodAllowed(method))
-        return makeError(405, location);
-    // TODO(phase 3, http): run a CGI script when the extension asks for it.
+        return answerWith(makeRedirect(*location));
+    if (!location->isMethodAllowed(request.getMethod()))
+        return answerWith(makeError(405, location));
+
+    // The extension of the file decides: ".py" with "cgi .py /usr/bin/python3" is a script.
+    const std::string interpreter =
+        location->getCgiInterpreter(FileUtils::getExtension(route.fsPath));
+    if (!interpreter.empty())
+        return startScript(request, route, connection, interpreter);
+    return answerWith(runHandler(request, route));
+}
+
+HttpResponse RequestDispatcher::runHandler(const HttpRequest& request,
+                                           const RouteResult& route) const
+{
+    const std::string& method = request.getMethod();
+
     if (method == "GET" || method == "HEAD")
         return _staticFileHandler.handle(request, route);
     if (method == "POST")
         return _uploadHandler.handle(request, route);
     if (method == "DELETE")
         return _deleteHandler.handle(request, route);
-    return makeError(501, location);
+    return makeError(501, route.location);
 }
 
 DispatchResult RequestDispatcher::dispatch(const HttpRequest& request, const RouteResult& route,
                                            const ConnectionInfo& connection) const
 {
-    DispatchResult result;
+    DispatchResult result = respond(request, route, connection);
 
-    (void)connection;                       // the CGI environment will need it
-    result.response = respond(request, route);
     // The answer to HEAD never has a body, whatever made it: a file, an error, a redirect.
-    if (request.getMethod() == "HEAD")
+    // (A CGI answer does not exist yet: the core applies the rule when the script is done.)
+    if (!result.startCgi && request.getMethod() == "HEAD")
         result.response.setHeadOnly(true);
     return result;
 }
