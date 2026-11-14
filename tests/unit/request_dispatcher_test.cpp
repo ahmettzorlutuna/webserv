@@ -38,6 +38,11 @@ static void removeTestFiles()
     clearUploads();
     std::remove(inRoot("hello.txt").c_str());
     std::remove(inRoot("victim.txt").c_str());
+    chmod(inRoot("cgi/secret.py").c_str(), 0644);
+    std::remove(inRoot("cgi/secret.py").c_str());
+    std::remove(inRoot("cgi/hello.py").c_str());
+    rmdir(inRoot("cgi/folder.py").c_str());
+    rmdir(inRoot("cgi").c_str());
     std::remove(inRoot("docs/index.html").c_str());
     rmdir(inRoot("docs").c_str());
     rmdir(inRoot("uploads").c_str());
@@ -51,6 +56,11 @@ static void createTestFiles()
     mkdir(ROOT_DIR, 0755);
     mkdir(inRoot("docs").c_str(), 0755);
     mkdir(inRoot("uploads").c_str(), 0755);
+    mkdir(inRoot("cgi").c_str(), 0755);
+    mkdir(inRoot("cgi/folder.py").c_str(), 0755);
+    FileUtils::writeFile(inRoot("cgi/hello.py"), "print('hi')\n");
+    FileUtils::writeFile(inRoot("cgi/secret.py"), "print('no')\n");
+    chmod(inRoot("cgi/secret.py").c_str(), 0000);               // nobody can read it
     FileUtils::writeFile(inRoot("hello.txt"), "hello\n");
     FileUtils::writeFile(inRoot("docs/index.html"), "<h1>docs</h1>");
 }
@@ -315,9 +325,153 @@ static void testMissingLocationIsAnInternalError()
     CHECK(!result.startCgi);
 }
 
+// A location where ".py" runs with python3 and ".sh" with sh.
+static LocationConfig cgiLocation(const std::string& first, const std::string& second = "")
+{
+    LocationConfig location = siteAllowing(first, second);
+
+    location.setCgiInterpreter(".py", "/usr/bin/python3");
+    location.setCgiInterpreter(".sh", "/bin/sh");
+    return location;
+}
+
+static DispatchResult dispatchCgi(const LocationConfig& location, const std::string& method,
+                                  const std::string& uri, const std::string& fsPath,
+                                  const std::string& body = "")
+{
+    const RequestDispatcher dispatcher;
+    HttpRequest request = makeRequest(method, uri);
+    ConnectionInfo connection;
+
+    request.setBody(body);
+    connection.remoteAddress = "10.1.2.3";
+    connection.serverPort = 8080;
+    return dispatcher.dispatch(request, makeRoute(&location, fsPath), connection);
+}
+
+static bool hasEnv(const CgiRequest& cgi, const std::string& entry)
+{
+    for (size_t i = 0; i < cgi.env.size(); ++i)
+    {
+        if (cgi.env[i] == entry)
+            return true;
+    }
+    return false;
+}
+
+static void testAScriptIsHandedToTheCore()
+{
+    const LocationConfig location = cgiLocation("GET", "POST");
+    const DispatchResult get =
+        dispatchCgi(location, "GET", "/cgi/hello.py?name=ali", inRoot("cgi/hello.py"));
+
+    CHECK(get.startCgi);
+    CHECK(get.cgi.interpreter == "/usr/bin/python3");
+    CHECK(get.cgi.scriptName == "hello.py");
+    CHECK(get.cgi.workingDir == inRoot("cgi"));
+    CHECK(hasEnv(get.cgi, "REQUEST_METHOD=GET"));
+    CHECK(hasEnv(get.cgi, "QUERY_STRING=name=ali"));
+    CHECK(hasEnv(get.cgi, "REMOTE_ADDR=10.1.2.3"));             // the connection reaches the script
+    CHECK(hasEnv(get.cgi, "SERVER_PORT=8080"));
+
+    const DispatchResult post =
+        dispatchCgi(location, "POST", "/cgi/hello.py", inRoot("cgi/hello.py"), "a=1");
+    CHECK(post.startCgi);
+    CHECK(post.cgi.body == "a=1");
+    CHECK(hasEnv(post.cgi, "CONTENT_LENGTH=3"));
+
+    // HEAD runs the script too; the core removes the body of its answer.
+    CHECK(dispatchCgi(location, "HEAD", "/cgi/hello.py", inRoot("cgi/hello.py")).startCgi);
+}
+
+static void testTheInterpreterDependsOnTheExtension()
+{
+    const LocationConfig location = cgiLocation("GET");
+
+    CHECK(dispatchCgi(location, "GET", "/cgi/x.sh", inRoot("cgi/hello.py")).cgi.interpreter
+          == "/usr/bin/python3");           // the file is hello.py, whatever the URL says
+    FileUtils::writeFile(inRoot("cgi/run.sh"), "echo hi\n");
+    const DispatchResult shell = dispatchCgi(location, "GET", "/cgi/run.sh", inRoot("cgi/run.sh"));
+    CHECK(shell.startCgi);
+    CHECK(shell.cgi.interpreter == "/bin/sh");
+    CHECK(shell.cgi.scriptName == "run.sh");
+    std::remove(inRoot("cgi/run.sh").c_str());
+}
+
+static void testOtherFilesAreStillServedAsFiles()
+{
+    const LocationConfig location = cgiLocation("GET");
+    const DispatchResult text = dispatchCgi(location, "GET", "/hello.txt", inRoot("hello.txt"));
+
+    CHECK(!text.startCgi);                                      // ".txt" has no interpreter
+    CHECK(text.response.getStatus() == 200);
+    CHECK(text.response.getBody() == "hello\n");
+    CHECK(!dispatchCgi(location, "GET", "/docs", inRoot("docs")).startCgi);
+}
+
+static void testAScriptThatCannotRunIsAnError()
+{
+    const LocationConfig location = cgiLocation("GET");
+
+    const DispatchResult missing = dispatchCgi(location, "GET", "/cgi/no.py", inRoot("cgi/no.py"));
+    CHECK(!missing.startCgi);
+    CHECK(missing.response.getStatus() == 404);
+
+    // A directory that happens to be called "folder.py" is not a script.
+    const DispatchResult folder =
+        dispatchCgi(location, "GET", "/cgi/folder.py", inRoot("cgi/folder.py"));
+    CHECK(!folder.startCgi);
+    CHECK(folder.response.getStatus() == 404);
+
+    const DispatchResult secret =
+        dispatchCgi(location, "GET", "/cgi/secret.py", inRoot("cgi/secret.py"));
+    CHECK(!secret.startCgi);
+    CHECK(secret.response.getStatus() == 403);
+}
+
+static void testRedirectsAndMethodRulesComeBeforeTheScript()
+{
+    const LocationConfig getOnly = cgiLocation("GET");
+    const DispatchResult refused =
+        dispatchCgi(getOnly, "POST", "/cgi/hello.py", inRoot("cgi/hello.py"), "x");
+    CHECK(!refused.startCgi);
+    CHECK(refused.response.getStatus() == 405);
+
+    LocationConfig moved = cgiLocation("GET");
+    moved.setReturn(301, "/elsewhere");
+    const DispatchResult redirected =
+        dispatchCgi(moved, "GET", "/cgi/hello.py", inRoot("cgi/hello.py"));
+    CHECK(!redirected.startCgi);
+    CHECK(redirected.response.getStatus() == 301);
+}
+
+static void testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer()
+{
+    const RequestDispatcher dispatcher;
+
+    const HttpResponse good =
+        dispatcher.fromCgiOutput("Status: 201 Created\nContent-Type: text/plain\n\nmade\n");
+    CHECK(good.getStatus() == 201);
+    CHECK(good.getBody() == "made\n");
+    CHECK(hasHeaderLine(good, "Content-Type: text/plain"));
+
+    // Output that is no answer (a crashed or silent script) is a 502 with our own page.
+    const HttpResponse silent = dispatcher.fromCgiOutput("");
+    CHECK(silent.getStatus() == 502);
+    CHECK(silent.getBody() == ErrorPages::build(502, NULL).getBody());
+    CHECK(dispatcher.fromCgiOutput("Traceback (most recent call last):\n  boom\n")
+              .getStatus() == 502);                  // a Python error: no header block
+}
+
 int main()
 {
     createTestFiles();
+    testAScriptIsHandedToTheCore();
+    testTheInterpreterDependsOnTheExtension();
+    testOtherFilesAreStillServedAsFiles();
+    testAScriptThatCannotRunIsAnError();
+    testRedirectsAndMethodRulesComeBeforeTheScript();
+    testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer();
     testMakeErrorUsesErrorPages();
     testGetServesTheStaticSite();
     testHeadIsAGetWithoutBody();

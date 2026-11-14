@@ -44,8 +44,13 @@ public:
     HttpResponse fromCgiOutput(const std::string& rawOutput) const;
 
 private:
-    // The answer without the HEAD rule: redirect, 405 or a handler, in that order.
-    HttpResponse respond(const HttpRequest& request, const RouteResult& route) const;
+    // The decision without the HEAD rule: redirect, 405, a CGI script or a handler, in that
+    // order.
+    DispatchResult respond(const HttpRequest& request, const RouteResult& route,
+                           const ConnectionInfo& connection) const;
+
+    // GET and HEAD serve a file, POST stores an upload, DELETE removes a file.
+    HttpResponse runHandler(const HttpRequest& request, const RouteResult& route) const;
 
     // The handlers are stateless, so copying a dispatcher has nothing to copy for them.
     StaticFileHandler _staticFileHandler;
