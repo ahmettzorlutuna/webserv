@@ -44,7 +44,8 @@ HANDLER_SRCS    := handlers/StaticFileHandler.cpp \
                    handlers/UploadHandler.cpp
 
 CGI_SRCS        := cgi/CgiEnvironment.cpp \
-                   cgi/CgiProcess.cpp
+                   cgi/CgiProcess.cpp \
+                   cgi/CgiResponseParser.cpp
 
 UTILS_SRCS      := utils/FileUtils.cpp \
                    utils/Logger.cpp \
