@@ -150,6 +150,17 @@ static void testReasonPhrases()
     CHECK(response.serialize().compare(0, 24, "HTTP/1.1 204 No Content\r") == 0);
     response.setStatus(299);
     CHECK(response.serialize().compare(0, 20, "HTTP/1.1 299 Unknown") == 0);
+    // Statuses a CGI script may choose for itself.
+    const int codes[] = {202, 401, 409, 410, 415};
+    const char* const lines[] = {"HTTP/1.1 202 Accepted\r\n", "HTTP/1.1 401 Unauthorized\r\n",
+                                 "HTTP/1.1 409 Conflict\r\n",
+                                 "HTTP/1.1 410 Gone\r\n",
+                                 "HTTP/1.1 415 Unsupported Media Type\r\n"};
+    for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i)
+    {
+        response.setStatus(codes[i]);
+        CHECK(response.serialize().find(lines[i]) == 0);
+    }
 }
 
 static void testHeadOnlyResponse()

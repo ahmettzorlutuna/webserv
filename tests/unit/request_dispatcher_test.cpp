@@ -315,9 +315,28 @@ static void testMissingLocationIsAnInternalError()
     CHECK(!result.startCgi);
 }
 
+static void testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer()
+{
+    const RequestDispatcher dispatcher;
+
+    const HttpResponse good =
+        dispatcher.fromCgiOutput("Status: 201 Created\nContent-Type: text/plain\n\nmade\n");
+    CHECK(good.getStatus() == 201);
+    CHECK(good.getBody() == "made\n");
+    CHECK(hasHeaderLine(good, "Content-Type: text/plain"));
+
+    // Output that is no answer (a crashed or silent script) is a 502 with our own page.
+    const HttpResponse silent = dispatcher.fromCgiOutput("");
+    CHECK(silent.getStatus() == 502);
+    CHECK(silent.getBody() == ErrorPages::build(502, NULL).getBody());
+    CHECK(dispatcher.fromCgiOutput("Traceback (most recent call last):\n  boom\n")
+              .getStatus() == 502);                  // a Python error: no header block
+}
+
 int main()
 {
     createTestFiles();
+    testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer();
     testMakeErrorUsesErrorPages();
     testGetServesTheStaticSite();
     testHeadIsAGetWithoutBody();

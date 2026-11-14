@@ -2,6 +2,7 @@
 
 #include <cstddef>
 
+#include "cgi/CgiResponseParser.hpp"
 #include "http/ErrorPages.hpp"
 
 DispatchResult::DispatchResult()
@@ -83,8 +84,10 @@ HttpResponse RequestDispatcher::makeError(int status, const LocationConfig* loca
 
 HttpResponse RequestDispatcher::fromCgiOutput(const std::string& rawOutput) const
 {
-    // TODO(phase 3, http): read "Status:", "Content-Type" and the other CGI headers;
-    // the body starts after the first empty line.
-    (void)rawOutput;
-    return makeError(502, NULL);
+    HttpResponse response;
+
+    // A script that printed nothing, or something that is no answer, is a bad gateway.
+    if (!CgiResponseParser::parse(rawOutput, response))
+        return makeError(502, NULL);
+    return response;
 }
