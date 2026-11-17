@@ -13,8 +13,24 @@
 // poll() returns at least this often, so timeouts are checked even when nothing happens.
 const int POLL_TIMEOUT_MS = 1000;
 
+namespace
+{
+    // Runs when something failed, often because memory is out. A log line needs memory too:
+    // without it the line is lost, but the server must go on.
+    void logError(const std::exception& error)
+    {
+        try
+        {
+            Logger::error(error.what());
+        }
+        catch (const std::exception&)
+        {
+        }
+    }
+}
+
 ServerManager::ServerManager(const std::vector<ServerConfig>& servers)
-    : _servers(servers), _listeners(), _clients(), _poller()
+    : _servers(servers), _listeners(), _clients(), _poller(), _acceptFailed(false)
 {
     // The destructor does not run when a constructor throws, so clean up here.
     try
@@ -100,16 +116,30 @@ ListenSocket* ServerManager::openListener(const ListenAddress& address)
 // Rebuilt every iteration from the current state, so a closed fd is never polled.
 void ServerManager::buildPollSet()
 {
+    // accept() fails when the fd limit is reached, and the waiting connection keeps the
+    // listener readable: with POLLIN, poll() would return at once, again and again, at 100%
+    // CPU. So after a failure one poll() waits for the clients or the timeout instead.
+    const short listenerEvents = _acceptFailed ? 0 : POLLIN;
+    _acceptFailed = false;
     _poller.clear();
-    for (std::map<int, ListenSocket*>::const_iterator it = _listeners.begin(); it != _listeners.end(); ++it)
-        _poller.add(it->first, POLLIN);
-    for (std::map<int, Client*>::const_iterator it = _clients.begin(); it != _clients.end(); ++it)
+    try
     {
-        const Client::State state = it->second->getState();
-        if (state == Client::READING || state == Client::DRAINING)
-            _poller.add(it->first, POLLIN);
-        else if (state == Client::WRITING)
-            _poller.add(it->first, POLLOUT);   // only while there is something to send
+        for (std::map<int, ListenSocket*>::const_iterator it = _listeners.begin(); it != _listeners.end(); ++it)
+            _poller.add(it->first, listenerEvents);
+        for (std::map<int, Client*>::const_iterator it = _clients.begin(); it != _clients.end(); ++it)
+        {
+            const Client::State state = it->second->getState();
+            if (state == Client::READING || state == Client::DRAINING)
+                _poller.add(it->first, POLLIN);
+            else if (state == Client::WRITING)
+                _poller.add(it->first, POLLOUT);   // only while there is something to send
+        }
+    }
+    catch (const std::exception& e)
+    {
+        // No memory for a longer list: poll() still runs with the fds that are in it, the
+        // others get their turn in a later iteration.
+        logError(e);
     }
 }
 
@@ -136,7 +166,7 @@ void ServerManager::dispatchEvents()
             // One failing connection must never stop the server.
             if (client != _clients.end())
                 client->second->markClosing();
-            Logger::error(e.what());
+            logError(e);
         }
     }
 }
@@ -147,7 +177,10 @@ void ServerManager::acceptClient(ListenSocket& listener)
     ConnectionInfo info;
     const int      fd = listener.acceptClient(info.remoteAddress);
     if (fd == -1)
+    {
+        _acceptFailed = true;
         return;
+    }
     info.serverPort = listener.getAddress().port;
 
     Client* client = NULL;
@@ -187,8 +220,18 @@ void ServerManager::handleTimeouts()
     const std::time_t now = std::time(NULL);
     for (std::map<int, Client*>::iterator it = _clients.begin(); it != _clients.end(); ++it)
     {
-        if (it->second->getState() != Client::CLOSING && it->second->isTimedOut(now))
+        if (it->second->getState() == Client::CLOSING || !it->second->isTimedOut(now))
+            continue;
+        try
+        {
             it->second->handleTimeout();
+        }
+        catch (const std::exception& e)
+        {
+            // No memory for the 408: closing frees what this client holds.
+            it->second->markClosing();
+            logError(e);
+        }
     }
 }
 
