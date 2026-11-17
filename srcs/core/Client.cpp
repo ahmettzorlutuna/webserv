@@ -25,14 +25,17 @@ namespace
     }
 }
 
-Client::Client(int fd, const ConnectionInfo& info, const std::vector<const ServerConfig*>& servers)
+Client::Client(int fd, const ConnectionInfo& info, const std::vector<const ServerConfig*>& servers,
+               ICgiContext& cgiContext)
     : _fd(fd),
       _state(READING),
       _info(info),
       _servers(servers),
+      _cgiContext(cgiContext),
       _parser(),
       _route(),
       _dispatcher(),
+      _cgi(NULL),
       _sendBuffer(),
       _sendOffset(0),
       _lastActivity(std::time(NULL)),
@@ -43,6 +46,7 @@ Client::Client(int fd, const ConnectionInfo& info, const std::vector<const Serve
 
 Client::~Client()
 {
+    stopCgi();
     close(_fd);
 }
 
@@ -91,11 +95,19 @@ void Client::writeOnce()
 
 void Client::handleTimeout()
 {
+    // The script ran too long: it is killed and the answer is 504, like nginx when its
+    // upstream does not answer in time.
+    if (_state == CGI)
+    {
+        Logger::error("CGI timed out, client: " + _info.remoteAddress);
+        stopCgi();
+        queueResponse(_dispatcher.makeError(504, _route.location), _parser.getRequest().isKeepAlive());
+        return;
+    }
     // Part of a request came and the rest never did: answer 408 like nginx.
     if (_state == READING && !_parser.isIdle())
     {
         queueResponse(_dispatcher.makeError(408, _route.location), false);
-        _lastActivity = std::time(NULL);   // the 408 gets a whole timeout to be sent
         return;
     }
     // An idle connection, a client that does not read its response, or the end of draining:
@@ -110,6 +122,8 @@ void Client::markClosing()
 
 bool Client::isTimedOut(std::time_t now) const
 {
+    if (_cgi != NULL)
+        return _cgi->hasTimedOut(now);   // while a CGI runs, its own (shorter) limit counts
     const double limit = (_state == DRAINING) ? DRAIN_TIMEOUT_SECONDS : CLIENT_TIMEOUT_SECONDS;
     return std::difftime(now, _lastActivity) >= limit;
 }
@@ -122,6 +136,44 @@ int Client::getFd() const
 Client::State Client::getState() const
 {
     return _state;
+}
+
+int Client::getCgiStdinFd() const
+{
+    return (_cgi != NULL) ? _cgi->getStdinFd() : -1;
+}
+
+int Client::getCgiStdoutFd() const
+{
+    return (_cgi != NULL) ? _cgi->getStdoutFd() : -1;
+}
+
+// Any event of a pipe: POLLOUT or POLLERR on stdin, POLLIN or POLLHUP on stdout (see
+// CgiProcess). A pipe closes only here, in its own event; finishCgi() closes the rest later.
+void Client::handleCgiEvent(int pipeFd)
+{
+    if (_cgi == NULL)
+        return;
+    if (pipeFd == _cgi->getStdinFd())
+        _cgi->writeOnce();
+    else if (pipeFd == _cgi->getStdoutFd())
+        _cgi->readOnce();
+}
+
+bool Client::isCgiDone() const
+{
+    return _cgi != NULL && _cgi->isFinished();
+}
+
+// The output becomes the response, or a 502 when it is no valid CGI answer: an empty output
+// too (a script that crashed, or one that wrote too much).
+void Client::finishCgi()
+{
+    if (!isCgiDone())
+        return;
+    const HttpResponse response = _dispatcher.fromCgiOutput(_cgi->getOutput(), _route.location);
+    stopCgi();
+    queueResponse(response, _parser.getRequest().isKeepAlive());
 }
 
 // Parses what has arrived so far and, once the request is complete, queues its answer.
@@ -150,8 +202,36 @@ void Client::processRequest()
     if (status != RequestParser::DONE)
         return;   // NEED_MORE: the next recv() brings the rest
     const DispatchResult result = _dispatcher.dispatch(_parser.getRequest(), _route, _info);
-    // TODO(phase 3, O3): run result.cgi with CgiProcess when result.startCgi is set.
-    queueResponse(result.response, _parser.getRequest().isKeepAlive());
+    if (result.startCgi)
+        startCgi(result.cgi);
+    else
+        queueResponse(result.response, _parser.getRequest().isKeepAlive());
+}
+
+// The output of the script will be the response (see finishCgi()). If it cannot even start
+// (no fds or processes left), the answer is 500 at once; start() logs why.
+void Client::startCgi(const CgiRequest& request)
+{
+    const std::vector<int> serverFds = _cgiContext.getServerFds();
+    _cgi = new CgiProcess(request);
+    if (!_cgi->start(serverFds))
+    {
+        stopCgi();
+        queueResponse(_dispatcher.makeError(500, _route.location), _parser.getRequest().isKeepAlive());
+        return;
+    }
+    _state = CGI;
+}
+
+// SIGKILL does nothing to a CGI that already exited, and stops one that still runs (timeout,
+// client gone). Its pid is handed over to be reaped, and its pipes close.
+void Client::stopCgi()
+{
+    if (_cgi == NULL)
+        return;
+    _cgiContext.reapLater(_cgi->terminate());
+    delete _cgi;
+    _cgi = NULL;
 }
 
 // The response of a keep-alive connection is out. The next request may already be in the
@@ -185,12 +265,16 @@ void Client::queueContinue()
 // Logs the response and stores it: writeOnce() sends it over as many iterations as needed.
 void Client::queueResponse(HttpResponse response, bool keepAlive)
 {
+    // The answer to HEAD never has a body, whatever made it: a CGI, a parser error, a timeout.
+    if (_parser.getRequest().getMethod() == "HEAD")
+        response.setHeadOnly(true);
     response.setKeepAlive(keepAlive);
     const size_t bodyBytes = response.isHeadOnly() ? 0 : response.getBody().size();
     Logger::access(_info.remoteAddress, requestLine(), response.getStatus(), bodyBytes);
     _sendBuffer = response.serialize();
     _sendOffset = 0;
     _keepAlive = keepAlive;
+    _lastActivity = std::time(NULL);   // the response gets a whole timeout to be sent
     _state = WRITING;
 }
 
