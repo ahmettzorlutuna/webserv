@@ -40,8 +40,9 @@ public:
     HttpResponse makeError(int status, const LocationConfig* location) const;
 
     // Turns the raw CGI output (headers, empty line, body) into a response;
-    // 502 when the output is empty or invalid.
-    HttpResponse fromCgiOutput(const std::string& rawOutput) const;
+    // 502 when the output is empty or invalid, with the error_page of `location` like
+    // every other error (NULL: the default page).
+    HttpResponse fromCgiOutput(const std::string& rawOutput, const LocationConfig* location) const;
 
 private:
     // The decision without the HEAD rule: redirect, 405, a CGI script or a handler, in that

@@ -1,5 +1,6 @@
 // Unit tests for ServerManager: a real server runs in a child process and the test talks to it
-// over TCP on 127.0.0.1:48081. Run them from the repository root (one command):
+// over TCP on 127.0.0.1:48081; its CGIs are python3 scripts, found through /proc. Run them from
+// the repository root (one command):
 //   make && c++ -Wall -Wextra -Werror -std=c++98 -I srcs -I tests/unit
 //       tests/unit/server_manager_test.cpp $(ls srcs/*/*.cpp)
 //       -o obj/server_manager_test && ./obj/server_manager_test
@@ -7,7 +8,9 @@
 // the server itself.
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -34,12 +37,38 @@ const int TEST_PORT = 48081;
 // The site is built in a scratch directory under obj/ (which is not committed).
 static const char* const ROOT_DIR = "obj/server_manager_test_tmp";
 static const char* const PAGE_PATH = "obj/server_manager_test_tmp/index.html";
+static const char* const CGI_DIR = "obj/server_manager_test_tmp/cgi-bin";
+static const char* const PAGE = "<h1>page</h1>\n";
 static const char* const OK_LINE = "HTTP/1.1 200 OK";
 static const char* const CLOSED = "closed";
 const rlim_t NO_FD_LIMIT = 0;
 // 0, 1, 2 and the listening socket leave room for 12 clients.
 const rlim_t SMALL_FD_LIMIT = 16;
 const size_t MORE_CLIENTS_THAN_FDS = 40;
+
+struct Script
+{
+    const char* name;
+    const char* code;
+};
+
+static const Script SCRIPTS[] = {
+    {"hello.py",
+     "import sys\n"
+     "sys.stdout.write('Content-Type: text/plain\\r\\n\\r\\nhello from the CGI')\n"},
+    {"count.py",   // reads the body until EOF and tells its size
+     "import sys\n"
+     "data = sys.stdin.buffer.read()\n"
+     "sys.stdout.write('Content-Type: text/plain\\r\\n\\r\\nread %d bytes' % len(data))\n"},
+    {"late.py",   // answers after a second
+     "import sys, time\n"
+     "time.sleep(1)\n"
+     "sys.stdout.write('Content-Type: text/plain\\r\\n\\r\\nlate answer')\n"},
+    {"sleep.py",   // never answers in time
+     "import time\n"
+     "time.sleep(60)\n"},
+};
+static const size_t SCRIPT_COUNT = sizeof(SCRIPTS) / sizeof(SCRIPTS[0]);
 
 // SIGUSR1 and SIGUSR2 switch this in the server: while it is set, memory is "out".
 static volatile std::sig_atomic_t g_outOfMemory = 0;
@@ -67,10 +96,24 @@ static std::vector<ServerConfig> makeServers()
 {
     LocationConfig location;
     location.setRoot(ROOT_DIR);
+    LocationConfig cgiLocation;
+    cgiLocation.setPath("/cgi-bin");
+    cgiLocation.setRoot(ROOT_DIR);
+    cgiLocation.setCgiInterpreter(".py", "/usr/bin/python3");
+    std::vector<std::string> methods;
+    methods.push_back("GET");
+    methods.push_back("POST");
+    cgiLocation.setAllowedMethods(methods);
     ServerConfig server;
     server.addListen(ListenAddress("127.0.0.1", TEST_PORT));
     server.addLocation(location);
+    server.addLocation(cgiLocation);
     return std::vector<ServerConfig>(1, server);
+}
+
+static std::string inCgiDir(const std::string& name)
+{
+    return std::string(CGI_DIR) + "/" + name;
 }
 
 // The body of the child process: never returns. Its log lines go to /dev/null.
@@ -159,6 +202,159 @@ static std::string askForPageOnce()
     return line;
 }
 
+static void sendRequest(int fd, const std::string& path, const std::string& body = "")
+{
+    const std::string method = body.empty() ? "GET " : "POST ";
+    const std::string length = body.empty() ? "" : "Content-Length: " + StringUtils::toString(body.size()) + "\r\n";
+    const std::string request = method + path + " HTTP/1.1\r\nHost: localhost\r\n" + length + "\r\n" + body;
+    for (size_t sent = 0; sent < request.size();)   // a big body may take several send()
+    {
+        const ssize_t written = send(fd, request.data() + sent, request.size() - sent, 0);
+        CHECK(written > 0);
+        if (written <= 0)
+            return;
+        sent += static_cast<size_t>(written);
+    }
+}
+
+// Everything that arrives until nothing more comes for `quietMs` (or the connection closes).
+static std::string receiveAll(int fd, int quietMs)
+{
+    std::string   answer;
+    char          buffer[4096];
+    struct pollfd entry;
+
+    entry.fd = fd;
+    entry.events = POLLIN;
+    entry.revents = 0;
+    while (poll(&entry, 1, quietMs) > 0)
+    {
+        const ssize_t received = recv(fd, buffer, sizeof(buffer), 0);
+        if (received <= 0)
+            break;
+        answer.append(buffer, static_cast<size_t>(received));
+    }
+    return answer;
+}
+
+static bool contains(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+// The fields of /proc/<pid>/stat after the name (field 2, which may hold spaces): field 3 is
+// the first one. Empty if the process is gone.
+static std::vector<std::string> statFields(const std::string& pid)
+{
+    std::ifstream            file(("/proc/" + pid + "/stat").c_str());
+    std::string              line;
+    std::vector<std::string> fields;
+    std::string              field;
+
+    if (!std::getline(file, line) || line.rfind(')') == std::string::npos)
+        return fields;
+    std::istringstream stream(line.substr(line.rfind(')') + 1));
+    while (stream >> field)
+        fields.push_back(field);
+    return fields;
+}
+
+// The processes whose parent is `parent`: the CGIs of the server, zombies included.
+static std::vector<std::string> childrenOf(pid_t parent)
+{
+    std::vector<std::string> entries;
+    std::vector<std::string> children;
+
+    FileUtils::listDirectory("/proc", entries);
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        if (entries[i].find_first_not_of("0123456789") != std::string::npos)
+            continue;
+        const std::vector<std::string> fields = statFields(entries[i]);
+        if (fields.size() > 1 && fields[1] == StringUtils::toString(parent))   // field 4: ppid
+            children.push_back(entries[i]);
+    }
+    return children;
+}
+
+// Waits up to 2 seconds until the server has `count` children that run python3.
+static std::vector<std::string> waitForCgis(pid_t server, size_t count)
+{
+    std::vector<std::string> cgis;
+    for (int i = 0; i < 200; ++i)
+    {
+        const std::vector<std::string> children = childrenOf(server);
+        cgis.clear();
+        for (size_t j = 0; j < children.size(); ++j)
+        {
+            std::ifstream file(("/proc/" + children[j] + "/cmdline").c_str());
+            std::string   command;
+            std::getline(file, command, '\0');
+            if (command == "/usr/bin/python3")
+                cgis.push_back(children[j]);
+        }
+        if (cgis.size() == count)
+            break;
+        poll(NULL, 0, 10);
+    }
+    return cgis;
+}
+
+// Waits up to half a second until the server has `count` children, zombies included: a killed
+// CGI counts until it is reaped. The server reaps within a few poll() rounds of 10 ms; a whole
+// round of 1 second would be too late.
+static bool waitForChildCount(pid_t server, size_t count)
+{
+    for (int i = 0; i < 50; ++i)
+    {
+        if (childrenOf(server).size() == count)
+            return true;
+        poll(NULL, 0, 10);
+    }
+    return false;
+}
+
+// True once the process has only 0, 1 and 2 open. Waits up to 2 seconds: python3 itself has
+// a few files open while it starts. An fd inherited from the server would never go away.
+static bool hasOnlyStandardFds(const std::string& pid)
+{
+    for (int i = 0; i < 200; ++i)
+    {
+        std::vector<std::string> fds;
+        FileUtils::listDirectory("/proc/" + pid + "/fd", fds);
+        bool standard = (fds.size() == 3);
+        for (size_t j = 0; j < fds.size(); ++j)
+            standard = standard && (fds[j] == "0" || fds[j] == "1" || fds[j] == "2");
+        if (standard)
+            return true;
+        poll(NULL, 0, 10);
+    }
+    return false;
+}
+
+// After the server is gone: true if it reaped this CGI itself. Otherwise the CGI was handed
+// to the test (main() makes it the subreaper): it is killed and reaped here, so nothing is
+// left over.
+static bool wasReapedByServer(const std::string& pid)
+{
+    const pid_t child = static_cast<pid_t>(std::atoi(pid.c_str()));
+    if (waitpid(child, NULL, WNOHANG) == -1)
+        return true;   // not a child of the test
+    kill(child, SIGKILL);
+    waitpid(child, NULL, 0);
+    return false;
+}
+
+// Closes with a reset instead of a FIN, like a client that went away in the middle.
+static void resetConnection(int fd)
+{
+    struct linger linger;
+    linger.l_onoff = 1;
+    linger.l_linger = 0;
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, &linger, sizeof(linger));
+    close(fd);
+}
+
 // The server must still be there and stop cleanly. One that does not stop in 5 seconds is
 // killed, so a hanging server fails the test instead of blocking it.
 static bool stopServer(pid_t pid)
@@ -235,16 +431,92 @@ static void testFdLimit()
     CHECK(stopServer(pid));
 }
 
+// A finished CGI is answered and reaped: the server is left without a child. A body bigger
+// than a pipe goes to the script in several writes.
+static void testCgi()
+{
+    const pid_t pid = startServer(NO_FD_LIMIT);
+    const int   fd = connectToServer();
+    sendRequest(fd, "/cgi-bin/hello.py");
+    const std::string answer = receiveAll(fd, 300);
+    CHECK(answer.compare(0, std::strlen(OK_LINE), OK_LINE) == 0);
+    CHECK(contains(answer, "\r\n\r\nhello from the CGI"));
+    CHECK(waitForChildCount(pid, 0));   // no CGI, no zombie
+
+    sendRequest(fd, "/cgi-bin/count.py", std::string(300000, 'x'));
+    CHECK(contains(receiveAll(fd, 300), "\r\n\r\nread 300000 bytes"));
+    close(fd);
+    CHECK(stopServer(pid));
+}
+
+// A CGI child keeps only its stdin, stdout and stderr: not the listening socket, not a client,
+// not the pipes of the other CGI. One whose client is reset stops at once; the other one is
+// stopped and reaped when the server stops.
+static void testCgiChildren()
+{
+    const pid_t pid = startServer(NO_FD_LIMIT);
+    const int   first = connectToServer();
+    const int   second = connectToServer();
+    sendRequest(first, "/cgi-bin/sleep.py");
+    sendRequest(second, "/cgi-bin/sleep.py");
+    const std::vector<std::string> cgis = waitForCgis(pid, 2);
+    CHECK(cgis.size() == 2);
+    for (size_t i = 0; i < cgis.size(); ++i)
+        CHECK(hasOnlyStandardFds(cgis[i]));
+
+    resetConnection(first);
+    CHECK(waitForChildCount(pid, 1));   // killed and reaped
+    CHECK(waitForCgis(pid, 1).size() == 1);
+
+    CHECK(stopServer(pid));
+    for (size_t i = 0; i < cgis.size(); ++i)
+        CHECK(wasReapedByServer(cgis[i]));
+    close(second);
+}
+
+// While a CGI runs, its client's next request waits in the socket: no busy loop meanwhile, and
+// both answers come in order.
+static void testPipelinedDuringCgi()
+{
+    const pid_t pid = startServer(NO_FD_LIMIT);
+    const int   fd = connectToServer();
+    sendRequest(fd, "/cgi-bin/late.py");
+    poll(NULL, 0, 100);
+    sendRequest(fd, "/");
+    const long ticksBefore = cpuTicks(pid);
+    poll(NULL, 0, 700);
+    CHECK(cpuTicks(pid) - ticksBefore < 20);   // a busy loop would use about 70
+
+    const std::string answers = receiveAll(fd, 1500);
+    const std::string::size_type late = answers.find("late answer");
+    CHECK(late != std::string::npos);
+    CHECK(answers.find(PAGE, late) != std::string::npos);
+    close(fd);
+    CHECK(stopServer(pid));
+}
+
 int main()
 {
     std::signal(SIGPIPE, SIG_IGN);
+    // A CGI the server leaves behind becomes a child of the test, not of init: see
+    // wasReapedByServer().
+    prctl(PR_SET_CHILD_SUBREAPER, 1);
     mkdir("obj", 0755);
     mkdir(ROOT_DIR, 0755);
-    FileUtils::writeFile(PAGE_PATH, "<h1>page</h1>\n");
+    mkdir(CGI_DIR, 0755);
+    FileUtils::writeFile(PAGE_PATH, PAGE);
+    for (size_t i = 0; i < SCRIPT_COUNT; ++i)
+        FileUtils::writeFile(inCgiDir(SCRIPTS[i].name), SCRIPTS[i].code);
 
     testOutOfMemory();
     testFdLimit();
+    testCgi();
+    testCgiChildren();
+    testPipelinedDuringCgi();
 
+    for (size_t i = 0; i < SCRIPT_COUNT; ++i)
+        std::remove(inCgiDir(SCRIPTS[i].name).c_str());
+    rmdir(CGI_DIR);
     std::remove(PAGE_PATH);
     rmdir(ROOT_DIR);
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;

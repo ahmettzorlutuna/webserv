@@ -121,12 +121,13 @@ HttpResponse RequestDispatcher::makeError(int status, const LocationConfig* loca
     return ErrorPages::build(status, location);
 }
 
-HttpResponse RequestDispatcher::fromCgiOutput(const std::string& rawOutput) const
+HttpResponse RequestDispatcher::fromCgiOutput(const std::string& rawOutput,
+                                              const LocationConfig* location) const
 {
     HttpResponse response;
 
     // A script that printed nothing, or something that is no answer, is a bad gateway.
     if (!CgiResponseParser::parse(rawOutput, response))
-        return makeError(502, NULL);
+        return makeError(502, location);
     return response;
 }
