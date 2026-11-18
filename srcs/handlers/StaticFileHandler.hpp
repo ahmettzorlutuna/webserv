@@ -21,7 +21,7 @@ private:
     HttpResponse serveFile(const std::string& path, const LocationConfig* location) const;
 
     // A directory: 301 to the address with a final slash, else its index file, else a
-    // directory listing when the location has autoindex on, else 403.
+    // directory listing when the location has autoindex on, else 404.
     HttpResponse serveDirectory(const HttpRequest& request, const RouteResult& route) const;
 
     // The directory listing page: 200 with a link for every entry, 403 when the directory
