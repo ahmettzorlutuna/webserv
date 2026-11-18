@@ -257,6 +257,13 @@ static void testDirectoryWithoutSlashRedirects()
     CHECK(hasHeaderLine(getDirectory("/docs?x=1&y=%20", "/docs", inRoot("docs")),
                         "Location: /docs/?x=1&y=%20"));
     CHECK(getDirectory("/docs?x=1", "/docs", inRoot("docs")).getStatus() == 301);
+
+    // The Location starts with one slash, however many the request had: a browser reads
+    // "//docs/" as the host "docs", and would leave the site.
+    CHECK(hasHeaderLine(getDirectory("//docs", "/docs", inRoot("docs")), "Location: /docs/"));
+    CHECK(hasHeaderLine(getDirectory("///docs?x=1", "/docs", inRoot("docs")), "Location: /docs/?x=1"));
+    CHECK(hasHeaderLine(getDirectory("//my%20dir", "/my dir", inRoot("my dir")), "Location: /my%20dir/"));
+    CHECK(hasHeaderLine(getDirectory("/docs//sub", "/docs/sub", inRoot("docs")), "Location: /docs//sub/"));
 }
 
 static void testDirectoryServesItsIndexFile()
