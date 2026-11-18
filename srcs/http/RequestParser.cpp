@@ -526,6 +526,12 @@ const HttpRequest& RequestParser::getRequest() const
     return _request;
 }
 
+void RequestParser::takeBody(std::string& body)
+{
+    std::string().swap(body);   // whatever `body` held is freed, not handed to the request
+    _request.swapBody(body);
+}
+
 bool RequestParser::isIdle() const
 {
     return _state == REQUEST_LINE && _buffer.empty();
@@ -534,6 +540,10 @@ bool RequestParser::isIdle() const
 void RequestParser::reset()
 {
     // _buffer is kept: it may already hold the start of the next (pipelined) request.
+    // The body is freed here: assigning an empty request would keep its memory for as long
+    // as the connection stays open.
+    std::string body;
+    _request.swapBody(body);
     _request = HttpRequest();
     _bodyLimit = 0;
     _errorStatus = 0;

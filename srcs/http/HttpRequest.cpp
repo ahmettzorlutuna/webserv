@@ -79,6 +79,11 @@ void HttpRequest::appendBody(const char* data, size_t length)
     _body.append(data, length);
 }
 
+void HttpRequest::swapBody(std::string& other)
+{
+    _body.swap(other);
+}
+
 // --- Getters ----------------------------------------------------------------
 
 const std::string& HttpRequest::getMethod() const

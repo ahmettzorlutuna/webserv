@@ -24,6 +24,8 @@ public:
     void setHeader(const std::string& name, const std::string& value);
     void setBody(const std::string& body);
     void appendBody(const char* data, size_t length);
+    // Exchanges the body with `other` without copying a byte: how a big body moves on.
+    void swapBody(std::string& other);
 
     // --- Read by the rest of the server ---
     const std::string& getMethod() const;   // "GET"
