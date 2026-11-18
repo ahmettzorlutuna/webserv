@@ -535,13 +535,11 @@ class ClientsThatLeave(CgiCase):
 
     @harness.linux_only
     def test_nothing_is_left_open_after_the_scripts(self):
-        before = self.server.open_fds()
         for _ in range(20):
             self.get("/cgi-bin/count.py")
             self.get("/cgi-bin/nope.py")
         self.assert_no_children()
-        self.assertTrue(harness.wait_until(lambda: self.server.open_fds() == before, 3),
-                        "open fds changed: %r -> %r" % (before, self.server.open_fds()))
+        self.assert_nothing_left_open()
 
 
 if __name__ == "__main__":

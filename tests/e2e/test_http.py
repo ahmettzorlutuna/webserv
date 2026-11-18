@@ -173,6 +173,12 @@ server {
         self.assertEqual(self.get("/docs?a=1&b=%20").header("Location"), "/docs/?a=1&b=%20")
         self.assertEqual(self.get("/listing/s%75b").header("Location"), "/listing/s%75b/")
 
+    def test_redirect_starts_with_one_slash(self):
+        # A browser reads "//docs/" in a Location as the host "docs": it would leave the site.
+        self.assertEqual(self.get("//docs").header("Location"), "/docs/")
+        self.assertEqual(self.get("///docs?x=1").header("Location"), "/docs/?x=1")
+        self.assertEqual(self.get("//listing//sub").header("Location"), "/listing//sub/")
+
     def test_index_file(self):
         response = self.get("/docs/")
         self.assert_status(response, 200)

@@ -48,6 +48,10 @@ DATE_FORMAT = re.compile(r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} "
 
 slow = unittest.skipUnless(SLOW, "waits for a long timeout: set WEBSERV_SLOW=1")
 linux_only = unittest.skipUnless(IS_LINUX, "reads /proc")
+# valgrind keeps some descriptors for itself and closes every one a system call returns
+# above its own limit: an accepted connection would be closed before the server saw it.
+not_under_valgrind = unittest.skipIf("valgrind" in (os.environ.get("WEBSERV_WRAPPER") or ""),
+                                     "valgrind changes what happens at the file descriptor limit")
 
 
 def patient(seconds):
@@ -493,14 +497,21 @@ class Site(object):
                            python=PYTHON, extra_locations=self.extra_locations,
                            extra_servers=self.extra_servers)
 
+    def config_text_rendered(self):
+        return self.render(self.config_text if self.config_text is not None else DEFAULT_CONFIG)
+
     def config_path(self):
-        text = self.render(self.config_text if self.config_text is not None else DEFAULT_CONFIG)
-        return self.write("webserv.conf", text)
+        return self.write("webserv.conf", self.config_text_rendered())
 
     def start_server(self, **options):
         server = Server(self.config_path(), self.root, **options)
         server.start()
-        server.wait_ready([self.port])
+        # Both ports, when the configuration uses both: a test that counts the descriptors
+        # of the server must not start while the second socket is still being opened.
+        ports = [self.port]
+        if "%s:%d;" % (HOST, self.second_port) in self.config_text_rendered():
+            ports.append(self.second_port)
+        server.wait_ready(ports)
         return server
 
     def remove(self):
@@ -613,6 +624,19 @@ class Server(object):
         except OSError:
             return None
 
+    def settled_fds(self, timeout=5.0):
+        """open_fds() once it has stopped changing: the connections that only checked whether
+        the server listens are closed by then."""
+        last = self.open_fds()
+        deadline = time.time() + patient(timeout)
+        while last is not None and time.time() < deadline:
+            time.sleep(0.1)
+            now = self.open_fds()
+            if now == last:
+                break
+            last = now
+        return last
+
     def children(self):
         """The pids of the processes whose parent is the server (running CGIs and zombies)."""
         if not os.path.isdir("/proc/%d" % self.pid):
@@ -668,6 +692,9 @@ def _stat_fields(pid):
         return None
 
 
+harness_wait_until = wait_until
+
+
 # --- The base class of the tests ---------------------------------------------------------
 
 class WebservTestCase(unittest.TestCase):
@@ -680,6 +707,7 @@ class WebservTestCase(unittest.TestCase):
     site = None
     server = None
     port = None
+    idle_fds = None             # what the server has open with no client: its sockets and logs
     server_options = {}         # passed to Site.start_server()
     check_answers = True        # False: get() and request() do not apply check_invariants()
 
@@ -697,6 +725,7 @@ class WebservTestCase(unittest.TestCase):
             cls.site.remove()
             raise
         cls.port = cls.site.port
+        cls.idle_fds = cls.server.settled_fds()
 
     @classmethod
     def tearDownClass(cls):
@@ -773,6 +802,17 @@ class WebservTestCase(unittest.TestCase):
         answer = self.raw(data, **options)
         match = re.match(br"^HTTP/1\.1 (\d{3}) ", answer)
         return int(match.group(1)) if match else None
+
+    def assert_nothing_left_open(self, timeout=5.0):
+        """The server closed every connection and pipe: it has the descriptors it started with.
+
+        Compared with the idle server, not with a moment before the test: the connection of
+        the test before may still have been open then.
+        """
+        if self.idle_fds is None:
+            return                                      # no /proc on this system
+        idle = harness_wait_until(lambda: self.server.open_fds() == self.idle_fds, timeout)
+        self.assertTrue(idle, "open fds: %r when idle, %r now" % (self.idle_fds, self.server.open_fds()))
 
     def assert_well_formed(self, response, method="GET"):
         problems = check_invariants(response, method)
