@@ -3,6 +3,8 @@
 #
 #   tests/run_42_tester.sh [tester] [cgi_tester]      (default: ./tester and ./cgi_tester)
 #   PORT=9090 tests/run_42_tester.sh                  (default port: 8080)
+#   WEBSERV_PRELOAD=lib.so tests/run_42_tester.sh     (a library preloaded into the server
+#                                                      only: see tests/tools/run_io_audit.sh)
 #
 # The two programs come from the subject page (on Linux: ubuntu_tester and
 # ubuntu_cgi_tester); they are not part of this repository. The script builds what the
@@ -71,7 +73,7 @@ server {
 }
 EOF
 
-./webserv "$SITE/tester.conf" > "$SITE/server.log" 2>&1 &
+LD_PRELOAD="${WEBSERV_PRELOAD:-}" ./webserv "$SITE/tester.conf" > "$SITE/server.log" 2>&1 &
 SERVER=$!
 
 stop_server() {

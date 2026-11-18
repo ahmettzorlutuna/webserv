@@ -12,7 +12,8 @@ Only the standard library is used, and nothing newer than Python 3.8.
 Environment variables:
     WEBSERV_BIN       the binary to test (default: ./webserv of the repository)
     WEBSERV_WRAPPER   a command put in front of it, e.g. "valgrind --leak-check=full"
-    WEBSERV_PRELOAD   a shared library preloaded into the server only
+    WEBSERV_PRELOAD   a shared library preloaded into the server only (tests/tools/iotrace.c);
+                      IOTRACE_DIR, which that library reads, is handed to the server too
     WEBSERV_TMP       where the temporary sites are created (default: the system's)
     WEBSERV_PATIENCE  multiplies the timeouts of the harness (a slow wrapper needs it)
     WEBSERV_SLOW      1 runs the tests that wait for the 60 second timeouts
@@ -541,6 +542,8 @@ class Server(object):
         environment = dict(os.environ if self.environment is None else self.environment)
         if os.environ.get("WEBSERV_PRELOAD"):
             environment["LD_PRELOAD"] = os.environ["WEBSERV_PRELOAD"]
+            if os.environ.get("IOTRACE_DIR"):           # also for a test with its own environment
+                environment["IOTRACE_DIR"] = os.environ["IOTRACE_DIR"]
         limit = self.fd_limit
 
         def before_exec():
