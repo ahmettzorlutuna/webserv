@@ -133,7 +133,7 @@ static void testMakeErrorUsesErrorPages()
 
     const HttpResponse notAllowed = dispatcher.makeError(405, &location);
     CHECK(notAllowed.getStatus() == 405);
-    CHECK(notAllowed.serialize().find("\r\nAllow: GET, HEAD\r\n") != std::string::npos);
+    CHECK(notAllowed.serialize().find("\r\nAllow: GET\r\n") != std::string::npos);
     CHECK(notAllowed.getBody() == ErrorPages::build(405, &location).getBody());
 }
 
@@ -155,7 +155,7 @@ static void testGetServesTheStaticSite()
 
 static void testHeadIsAGetWithoutBody()
 {
-    const LocationConfig location = siteAllowing("GET");   // GET brings HEAD with it
+    const LocationConfig location = siteAllowing("GET", "HEAD");
 
     const DispatchResult file = dispatchTo(location, "HEAD", "/hello.txt", inRoot("hello.txt"));
     CHECK(file.response.getStatus() == 200);
@@ -175,13 +175,40 @@ static void testHeadIsAGetWithoutBody()
     CHECK(refused.response.isHeadOnly());
 }
 
+// HEAD is a method like the others: a location that lists only GET refuses it (nginx would
+// answer it; the 42 tester asks for this 405), and a location may list HEAD without GET.
+static void testHeadHasToBeListed()
+{
+    const LocationConfig getOnly = siteAllowing("GET");
+    const DispatchResult refused = dispatchTo(getOnly, "HEAD", "/hello.txt", inRoot("hello.txt"));
+    CHECK(refused.response.getStatus() == 405);
+    CHECK(refused.response.isHeadOnly());
+    CHECK(hasHeaderLine(refused.response, "Allow: GET"));
+    CHECK(dispatchTo(getOnly, "GET", "/hello.txt", inRoot("hello.txt")).response.getStatus() == 200);
+
+    const LocationConfig headOnly = siteAllowing("HEAD");
+    CHECK(dispatchTo(headOnly, "HEAD", "/hello.txt", inRoot("hello.txt")).response.getStatus() == 200);
+    const DispatchResult get = dispatchTo(headOnly, "GET", "/hello.txt", inRoot("hello.txt"));
+    CHECK(get.response.getStatus() == 405);
+    CHECK(hasHeaderLine(get.response, "Allow: HEAD"));
+
+    // Without allow_methods a location is read-only: GET and HEAD, nothing else.
+    LocationConfig defaults;
+    defaults.setRoot(ROOT_DIR);
+    CHECK(dispatchTo(defaults, "GET", "/hello.txt", inRoot("hello.txt")).response.getStatus() == 200);
+    CHECK(dispatchTo(defaults, "HEAD", "/hello.txt", inRoot("hello.txt")).response.getStatus() == 200);
+    const DispatchResult post = dispatchTo(defaults, "POST", "/hello.txt", inRoot("hello.txt"));
+    CHECK(post.response.getStatus() == 405);
+    CHECK(hasHeaderLine(post.response, "Allow: GET, HEAD"));
+}
+
 static void testMethodsThatAreNotAllowed()
 {
     const LocationConfig location = siteAllowing("GET");
 
     const DispatchResult post = dispatchTo(location, "POST", "/hello.txt", inRoot("hello.txt"));
     CHECK(post.response.getStatus() == 405);
-    CHECK(hasHeaderLine(post.response, "Allow: GET, HEAD"));
+    CHECK(hasHeaderLine(post.response, "Allow: GET"));
     CHECK(!post.startCgi);
 
     CHECK(dispatchTo(location, "DELETE", "/hello.txt", inRoot("hello.txt")).response.getStatus()
@@ -250,9 +277,7 @@ static void testOnlyPostReachesTheUploadHandler()
     clearUploads();
     const LocationConfig location = uploadSite();
 
-    // HEAD and GET are answered from the store as files; nothing is created by them.
-    CHECK(dispatchTo(location, "HEAD", "/up/new.txt", inRoot("uploads/new.txt"))
-              .response.getStatus() == 404);
+    // GET is answered from the store as a file; nothing is created by it.
     CHECK(dispatchTo(location, "GET", "/up/new.txt", inRoot("uploads/new.txt"))
               .response.getStatus() == 404);
     // A POST that the location does not allow never gets to the handler.
@@ -287,7 +312,7 @@ static void testDeleteNeedsThePermissionOfTheLocation()
         dispatchTo(location, "DELETE", "/hello.txt", inRoot("hello.txt"));
 
     CHECK(refused.response.getStatus() == 405);
-    CHECK(hasHeaderLine(refused.response, "Allow: GET, HEAD, POST"));
+    CHECK(hasHeaderLine(refused.response, "Allow: GET, POST"));
     CHECK(FileUtils::exists(inRoot("hello.txt")));                       // nothing was removed
 }
 
@@ -380,8 +405,12 @@ static void testAScriptIsHandedToTheCore()
     CHECK(post.cgi.body == "a=1");
     CHECK(hasEnv(post.cgi, "CONTENT_LENGTH=3"));
 
-    // HEAD runs the script too; the core removes the body of its answer.
-    CHECK(dispatchCgi(location, "HEAD", "/cgi/hello.py", inRoot("cgi/hello.py")).startCgi);
+    // HEAD runs the script too, where it is allowed; the core removes the body of its answer.
+    CHECK(dispatchCgi(cgiLocation("GET", "HEAD"), "HEAD", "/cgi/hello.py", inRoot("cgi/hello.py"))
+              .startCgi);
+    const DispatchResult head = dispatchCgi(location, "HEAD", "/cgi/hello.py", inRoot("cgi/hello.py"));
+    CHECK(!head.startCgi);
+    CHECK(head.response.getStatus() == 405);
 }
 
 static void testTheInterpreterDependsOnTheExtension()
@@ -475,6 +504,7 @@ int main()
     testMakeErrorUsesErrorPages();
     testGetServesTheStaticSite();
     testHeadIsAGetWithoutBody();
+    testHeadHasToBeListed();
     testMethodsThatAreNotAllowed();
     testPostStoresAnUpload();
     testPostWithoutAnUploadStoreIsRefused();

@@ -132,7 +132,6 @@ HttpResponse StaticFileHandler::handle(const HttpRequest& request, const RouteRe
         return ErrorPages::build(500, NULL);
     if (!FileUtils::exists(route.fsPath))
         return ErrorPages::build(404, route.location);
-    // TODO(phase 2, http): HEAD.
     if (FileUtils::isDirectory(route.fsPath))
         return serveDirectory(request, route);
     return serveFile(route.fsPath, route.location);

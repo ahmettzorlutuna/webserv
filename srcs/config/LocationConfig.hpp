@@ -35,7 +35,7 @@ public:
     const std::string&              getAlias() const;
     const std::vector<std::string>& getIndexFiles() const;
     bool                            isAutoindexOn() const;
-    const std::vector<std::string>& getAllowedMethods() const;
+    const std::vector<std::string>& getAllowedMethods() const;      // GET and HEAD when not set
     bool                            isMethodAllowed(const std::string& method) const;
     int                             getReturnCode() const;          // 0 = no `return`
     const std::string&              getReturnTarget() const;

@@ -5,8 +5,17 @@
 // Values used when the configuration file does not set them (nginx-like).
 const char* const DEFAULT_ROOT = "./www";
 const char* const DEFAULT_INDEX = "index.html";
-const char* const DEFAULT_METHOD = "GET";
 const size_t      DEFAULT_CLIENT_MAX_BODY_SIZE = 1024 * 1024; // 1m
+
+// Without `allow_methods` a location is read-only: GET and HEAD.
+static std::vector<std::string> defaultMethods()
+{
+    std::vector<std::string> methods;
+
+    methods.push_back("GET");
+    methods.push_back("HEAD");
+    return methods;
+}
 
 LocationConfig::LocationConfig()
     : _path("/"),
@@ -14,7 +23,7 @@ LocationConfig::LocationConfig()
       _alias(),
       _indexFiles(1, DEFAULT_INDEX),
       _autoindex(false),
-      _allowedMethods(1, DEFAULT_METHOD),
+      _allowedMethods(defaultMethods()),
       _returnCode(0),
       _returnTarget(),
       _uploadStore(),
@@ -154,12 +163,11 @@ const std::vector<std::string>& LocationConfig::getAllowedMethods() const
     return _allowedMethods;
 }
 
+// Exactly the listed methods: `allow_methods GET` refuses HEAD. (nginx lets HEAD in with GET;
+// the 42 tester wants a 405 for it.)
 bool LocationConfig::isMethodAllowed(const std::string& method) const
 {
-    if (std::find(_allowedMethods.begin(), _allowedMethods.end(), method) != _allowedMethods.end())
-        return true;
-    // Like nginx: allowing GET also allows HEAD.
-    return method == "HEAD" && isMethodAllowed("GET");
+    return std::find(_allowedMethods.begin(), _allowedMethods.end(), method) != _allowedMethods.end();
 }
 
 int LocationConfig::getReturnCode() const

@@ -39,23 +39,18 @@ namespace
         return FileUtils::readFile(location->getRoot() + uri, page);
     }
 
-    // The value of the Allow header: the methods of the location, with HEAD right after GET
-    // (a location that allows GET allows HEAD too).
+    // The value of the Allow header: the methods of the location, as the configuration
+    // lists them.
     std::string allowedMethods(const LocationConfig& location)
     {
         const std::vector<std::string>& methods = location.getAllowedMethods();
-        const bool allowsGet = location.isMethodAllowed("GET");
         std::string list;
 
         for (size_t i = 0; i < methods.size(); ++i)
         {
-            if (methods[i] == "HEAD" && allowsGet)
-                continue;                   // written after GET below, never twice
             if (!list.empty())
                 list += ", ";
             list += methods[i];
-            if (methods[i] == "GET")
-                list += ", HEAD";
         }
         return list;
     }

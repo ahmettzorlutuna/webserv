@@ -166,24 +166,23 @@ static HttpResponse build405(const LocationConfig& location)
 
 static void testAllowHeader()
 {
-    // GET brings HEAD with it, right after itself.
-    CHECK(hasHeaderLine(build405(locationAllowing("GET")), "Allow: GET, HEAD"));
+    // The methods as the location lists them: nothing is added (GET does not bring HEAD with
+    // it), nothing is put in another order.
+    CHECK(hasHeaderLine(build405(locationAllowing("GET")), "Allow: GET"));
     CHECK(hasHeaderLine(build405(locationAllowing("GET", "POST", "DELETE")),
-                        "Allow: GET, HEAD, POST, DELETE"));
+                        "Allow: GET, POST, DELETE"));
     CHECK(hasHeaderLine(build405(locationAllowing("POST", "GET")),
-                        "Allow: POST, GET, HEAD"));
+                        "Allow: POST, GET"));
     CHECK(hasHeaderLine(build405(locationAllowing("GET", "HEAD", "POST")),
-                        "Allow: GET, HEAD, POST"));                       // HEAD is not repeated
+                        "Allow: GET, HEAD, POST"));
     CHECK(hasHeaderLine(build405(locationAllowing("HEAD", "GET")),
-                        "Allow: GET, HEAD"));
-
-    // Without GET nothing is added.
+                        "Allow: HEAD, GET"));
     CHECK(hasHeaderLine(build405(locationAllowing("POST")), "Allow: POST"));
     CHECK(hasHeaderLine(build405(locationAllowing("POST", "DELETE")),
                         "Allow: POST, DELETE"));
     CHECK(hasHeaderLine(build405(locationAllowing("HEAD")), "Allow: HEAD"));
 
-    // The default location only allows GET.
+    // A location without allow_methods is read-only: GET and HEAD.
     const LocationConfig defaults;
     CHECK(hasHeaderLine(ErrorPages::build(405, &defaults), "Allow: GET, HEAD"));
 }
@@ -210,7 +209,7 @@ static void test405WithCustomPage()
 
     CHECK(response.getStatus() == 405);
     CHECK(response.getBody() == "<h1>Custom server error</h1>");
-    CHECK(hasHeaderLine(response, "Allow: GET, HEAD"));
+    CHECK(hasHeaderLine(response, "Allow: GET"));
 }
 
 int main()

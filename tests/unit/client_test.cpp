@@ -173,6 +173,7 @@ static LocationConfig makeCgiLocation(const std::string& root)
     location.setRoot(root);
     std::vector<std::string> methods;
     methods.push_back("GET");
+    methods.push_back("HEAD");
     methods.push_back("POST");
     location.setAllowedMethods(methods);
     location.setCgiInterpreter(".py", "/usr/bin/python3");
