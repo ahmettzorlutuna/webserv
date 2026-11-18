@@ -14,8 +14,9 @@
 
 // A CGI running longer than this is killed and answered with 504.
 const std::time_t CGI_TIMEOUT_SECONDS = 10;
-// The output is kept in memory: a CGI writing more than this is answered with 502.
-const size_t CGI_OUTPUT_LIMIT = 10 * 1024 * 1024;
+// The output is kept in memory: a CGI writing more than this is answered with 502. The CGI
+// program of the 42 tester sends a body of 100 MB back, so the limit has to be above that.
+const size_t CGI_OUTPUT_LIMIT = 128 * 1024 * 1024;
 // One read() of the output reads at most this many bytes.
 const size_t CGI_READ_BUFFER_SIZE = 65536;
 

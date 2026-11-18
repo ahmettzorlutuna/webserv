@@ -62,12 +62,15 @@ static const Script SCRIPTS[] = {
     {"infinite.py",
      "while True:\n"
      "    pass\n"},
-    // 11 MB, over the limit. Its BrokenPipeError goes to /dev/null, not to the test output.
+    // Writes as many megabytes as its body says. Over the limit its BrokenPipeError goes to
+    // /dev/null, not to the test output.
     {"big_output.py",
      "import os, sys\n"
      "os.dup2(os.open(os.devnull, os.O_WRONLY), 2)\n"
-     "sys.stdout.write('Content-Type: text/plain\\r\\n\\r\\n')\n"
-     "sys.stdout.write('x' * (11 * 1024 * 1024))\n"},
+     "megabytes = int(sys.stdin.read())\n"
+     "sys.stdout.buffer.write(b'Content-Type: text/plain\\r\\n\\r\\n')\n"
+     "for _ in range(megabytes):\n"
+     "    sys.stdout.buffer.write(b'x' * (1024 * 1024))\n"},
     // Tells which of the fds in CHECK_FDS it has.
     {"fds.py",
      "import os, sys\n"
@@ -290,8 +293,16 @@ static void testTimeoutAndTerminate()
 
 static void testTooMuchOutput()
 {
-    const CgiRun run = runCgi(makeRequest("big_output.py", ""));
-    CHECK(run.finished);         // stdout was closed when the output went over 10 MB
+    // 100 MB is what the CGI program of the 42 tester answers with: it has to fit.
+    const size_t megabyte = 1024 * 1024;
+    const CgiRun fits = runCgi(makeRequest("big_output.py", "100"));
+    CHECK(fits.finished);
+    CHECK(fits.output.size() == TEXT_HEADER.size() + 100 * megabyte);
+    CHECK(fits.output.compare(0, TEXT_HEADER.size(), TEXT_HEADER) == 0);
+    CHECK(fits.output.find_first_not_of('x', TEXT_HEADER.size()) == std::string::npos);
+
+    const CgiRun run = runCgi(makeRequest("big_output.py", "129"));
+    CHECK(run.finished);         // stdout was closed when the output went over 128 MB
     CHECK(run.output.empty());   // answered with 502
     CHECK(run.status != -1);
 }
