@@ -367,7 +367,10 @@ static void testHttp10Chunked()
 
 static void testBodyRules()
 {
-    expectRejected("POST /x HTTP/1.1\r\nHost: a\r\n\r\n", 411);
+    // Neither a length nor a coding: a request without a body, also for POST (nginx answers
+    // such a POST like any other; a 411 would hide the 405 of a location without POST).
+    expectDone("POST /x HTTP/1.1\r\nHost: a\r\n\r\n", "Host", "a");
+    expectDone("POST /x HTTP/1.0\r\n\r\n", "", "");
     expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n", 400);
     expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n", 400);
     expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n"
