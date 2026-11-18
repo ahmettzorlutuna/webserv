@@ -6,6 +6,7 @@
 
 #include <cstring>
 #include <fstream>
+#include <set>
 
 #include "utils/StringUtils.hpp"
 
@@ -57,7 +58,15 @@ namespace FileUtils
     std::string findFreeName(const std::string& directory, const std::string& name,
                              size_t maxAttempts)
     {
-        if (!exists(joinPath(directory, name)))
+        // The names of the directory are read once and compared as names. Asking the system
+        // about each candidate would follow a link: a link that leads nowhere would look
+        // free, and the file written under its name would appear where the link points to.
+        std::vector<std::string> entries;
+        if (!listDirectory(directory, entries))
+            return "";
+        const std::set<std::string> taken(entries.begin(), entries.end());
+
+        if (taken.find(name) == taken.end())
             return name;
         const std::string extension = getExtension(name);
         const std::string stem = name.substr(0, name.size() - extension.size());
@@ -65,7 +74,7 @@ namespace FileUtils
         for (size_t attempt = 1; attempt <= maxAttempts; ++attempt)
         {
             const std::string candidate = stem + "_" + StringUtils::toString(attempt) + extension;
-            if (!exists(joinPath(directory, candidate)))
+            if (taken.find(candidate) == taken.end())
                 return candidate;
         }
         return "";

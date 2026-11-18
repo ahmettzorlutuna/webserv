@@ -195,6 +195,26 @@ static void testFindFreeName()
     mkdir(inTestDir("freenames/folder").c_str(), 0755);
     CHECK(FileUtils::findFreeName(dir, "folder", 100) == "folder_1");
 
+    // A link counts as taken, also one that leads nowhere: a file written under its name
+    // would be created where the link points to, outside the directory.
+    CHECK(symlink("/nonexistent/target", inTestDir("freenames/dangling.txt").c_str()) == 0);
+    CHECK(!FileUtils::exists(inTestDir("freenames/dangling.txt")));       // stat() follows it
+    CHECK(FileUtils::findFreeName(dir, "dangling.txt", 100) == "dangling_1.txt");
+    CHECK(symlink("photo.png", inTestDir("freenames/link.png").c_str()) == 0);
+    CHECK(FileUtils::findFreeName(dir, "link.png", 100) == "link_1.png");
+    std::remove(inTestDir("freenames/dangling.txt").c_str());
+    std::remove(inTestDir("freenames/link.png").c_str());
+
+    // A directory that cannot be read, or does not exist, has no free name to offer.
+    CHECK(FileUtils::findFreeName(inTestDir("freenames/missing"), "a.txt", 100) == "");
+    CHECK(FileUtils::findFreeName(inTestDir("freenames/photo.png"), "a.txt", 100) == "");
+    if (geteuid() != 0)
+    {
+        chmod(dir.c_str(), 0300);                                          // write, but not read
+        CHECK(FileUtils::findFreeName(dir, "new.txt", 100) == "");
+        chmod(dir.c_str(), 0755);
+    }
+
     // Not endless: when the attempts run out the answer is "".
     FileUtils::writeFile(inTestDir("freenames/photo_2.png"), "3");
     FileUtils::writeFile(inTestDir("freenames/photo_4.png"), "5");

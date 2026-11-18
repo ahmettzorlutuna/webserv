@@ -2,10 +2,12 @@
 //   make && c++ -Wall -Wextra -Werror -std=c++98 -I srcs -I tests/unit
 //       tests/unit/upload_handler_test.cpp $(ls srcs/*/*.cpp)
 //       -o obj/upload_handler_test && ./obj/upload_handler_test
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -453,22 +455,73 @@ static void testTheContentTypeIsReadIgnoringTheLetterCase()
     CHECK(contentOf("a.txt") == "x");
 }
 
+// Lets no file grow beyond `bytes` (0: back to `saved`), like a disk that is full: the write
+// of a bigger file stops in the middle. SIGXFSZ is ignored, so that write() fails instead of
+// ending the test.
+static void limitFileSize(rlim_t bytes, struct rlimit& saved)
+{
+    struct rlimit limit;
+
+    if (bytes == 0)
+    {
+        setrlimit(RLIMIT_FSIZE, &saved);
+        std::signal(SIGXFSZ, SIG_DFL);
+        return;
+    }
+    getrlimit(RLIMIT_FSIZE, &saved);
+    limit = saved;
+    limit.rlim_cur = bytes;
+    std::signal(SIGXFSZ, SIG_IGN);
+    setrlimit(RLIMIT_FSIZE, &limit);
+}
+
 // When a later file cannot be stored, the files of the same request are removed again: the
-// client got an error, so nothing of that request may stay behind. The failure is built with
-// a dangling symbolic link: the name looks free, but writing through it is impossible.
+// client got an error, so nothing of that request may stay behind, not even the half of the
+// file whose write failed.
 static void testAFailedFormLeavesNothingBehind()
 {
     clearStore();
     const LocationConfig location = makeLocation("/uploads", STORE_DIR);
+    struct rlimit        saved;
 
-    symlink("/no_such_directory_for_the_upload_test/x", inStore("b.txt").c_str());
-    const HttpResponse response = uploadForm(location, formFile("a.txt", "A") + formFile("b.txt", "B")
+    limitFileSize(64, saved);
+    const HttpResponse response = uploadForm(location, formFile("a.txt", "A")
+                                                      + formFile("b.txt", std::string(100000, 'B'))
                                                       + formFile("c.txt", "C") + FORM_END);
+    const HttpResponse raw = upload(location, "/uploads/raw.bin", std::string(100000, 'R'));
+    limitFileSize(0, saved);
 
     CHECK(response.getStatus() == 500);
+    CHECK(raw.getStatus() == 500);
     CHECK(!FileUtils::exists(inStore("a.txt")));                // written first, then taken back
+    CHECK(!FileUtils::exists(inStore("b.txt")));                // its first 64 bytes are gone too
     CHECK(!FileUtils::exists(inStore("c.txt")));                // never reached
-    CHECK(storeNames().size() == 1);                            // only the link itself
+    CHECK(storeNames().empty());
+}
+
+// A link in the store is a taken name like any other, also a link that leads nowhere. Writing
+// under its name would create the file where the link points to: outside the store.
+static void testALinkInTheStoreIsNeverWrittenThrough()
+{
+    clearStore();
+    const LocationConfig location = makeLocation("/uploads", STORE_DIR);
+    const std::string    outside = std::string(ROOT_DIR) + "/outside.txt";
+
+    std::remove(outside.c_str());
+    CHECK(symlink("../outside.txt", inStore("b.txt").c_str()) == 0);    // leads out of the store
+    const HttpResponse response = upload(location, "/uploads/b.txt", "data");
+
+    CHECK(response.getStatus() == 201);
+    CHECK(hasHeaderLine(response, "Location: /uploads/b_1.txt"));
+    CHECK(contentOf("b_1.txt") == "data");
+    CHECK(!FileUtils::exists(outside));
+    clearStore();
+
+    // A form with that file name is stored the same way.
+    CHECK(symlink("../outside.txt", inStore("b.txt").c_str()) == 0);
+    CHECK(uploadForm(location, formFile("b.txt", "form data") + FORM_END).getStatus() == 201);
+    CHECK(contentOf("b_1.txt") == "form data");
+    CHECK(!FileUtils::exists(outside));
     clearStore();
 }
 
@@ -504,6 +557,7 @@ int main()
     testBrokenFormsAreABadRequest();
     testTheContentTypeIsReadIgnoringTheLetterCase();
     testAFailedFormLeavesNothingBehind();
+    testALinkInTheStoreIsNeverWrittenThrough();
     testAMissingLocationIsAnInternalError();
     removeTestFiles();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
