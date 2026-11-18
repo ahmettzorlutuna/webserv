@@ -19,6 +19,8 @@ Environment variables:
     WEBSERV_SLOW      1 runs the tests that wait for the 60 second timeouts
     WEBSERV_KEEP      1 keeps the temporary sites, to look at them after a failure
 """
+import atexit
+import ctypes
 import os
 import re
 import shlex
@@ -550,13 +552,14 @@ class Server(object):
             if limit is not None:
                 import resource
                 resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))
+            _die_with_the_tests()
 
         # Its output goes to files, never to a pipe: a pipe nobody reads would block the server.
         with open(self.access_log_path, "ab") as out, open(self.error_log_path, "ab") as err:
             self.process = subprocess.Popen(command, cwd=self.directory, stdin=subprocess.DEVNULL,
                                             stdout=out, stderr=err, env=environment,
-                                            start_new_session=True,
-                                            preexec_fn=before_exec if limit is not None else None)
+                                            start_new_session=True, preexec_fn=before_exec)
+        _started.append(self)
 
     @property
     def pid(self):
@@ -676,6 +679,35 @@ class Server(object):
         except OSError:
             pass
         return None
+
+
+# A test run that is interrupted (Ctrl+C, a closed terminal, `| head`) must not leave its
+# servers behind. Two nets: at a normal end of the interpreter every server still running is
+# killed; and on Linux the kernel kills a server the moment its test process dies.
+_started = []
+
+
+def _kill_what_is_left():
+    for server in _started:
+        try:
+            if server.is_alive():
+                server.process.kill()
+        except OSError:
+            pass
+
+
+atexit.register(_kill_what_is_left)
+
+
+def _die_with_the_tests():
+    """Runs in the new process, before the server: asks for SIGKILL when the parent dies."""
+    if not IS_LINUX:
+        return
+    try:
+        PR_SET_PDEATHSIG = 1
+        ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, int(signal.SIGKILL))
+    except (OSError, AttributeError):
+        pass
 
 
 def _read_text(path):

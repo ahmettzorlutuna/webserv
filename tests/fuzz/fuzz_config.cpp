@@ -18,7 +18,8 @@
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
-    static const std::string path = "/tmp/webserv_fuzz_config_" + StringUtils::toString(getpid()) + ".conf";
+    // In the directory the fuzzer runs in (obj/fuzz/config): nothing is left in /tmp.
+    static const std::string path = "fuzz_input_" + StringUtils::toString(getpid()) + ".conf";
 
     {
         std::ofstream file(path.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
