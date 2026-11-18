@@ -284,6 +284,29 @@ static void testBinaryRoundTrip()
     CHECK(content == big);
 }
 
+// readFile() reads piece by piece: a file that ends exactly with a piece, one byte before
+// its end or one byte after it must all come back whole.
+static void testReadFileAroundThePieceSize()
+{
+    const std::string path = inTestDir("pieces.bin");
+    const size_t      piece = 65536;
+    const size_t      sizes[] = {1, piece - 1, piece, piece + 1, 2 * piece, 3 * piece + 7};
+
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i)
+    {
+        std::string written(sizes[i], 'a');
+        std::string content = "stale";
+
+        for (size_t at = 0; at < written.size(); at += 251)        // not the same byte everywhere
+            written[at] = static_cast<char>(at % 256);
+        CHECK(FileUtils::writeFile(path, written));
+        CHECK(FileUtils::readFile(path, content));
+        CHECK(content.size() == sizes[i]);
+        CHECK(content == written);
+    }
+    std::remove(path.c_str());
+}
+
 static void testListDirectory()
 {
     std::vector<std::string> names;
@@ -325,6 +348,7 @@ int main()
     testReadFile();
     testWriteFile();
     testBinaryRoundTrip();
+    testReadFileAroundThePieceSize();
     testListDirectory();
     testFindFreeName();
     removeTestFiles();

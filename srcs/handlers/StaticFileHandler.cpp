@@ -66,12 +66,16 @@ HttpResponse StaticFileHandler::serveFile(const std::string& path,
 
     // Say "forbidden" for what we must not or cannot send, before trying to read it.
     if (!FileUtils::isRegularFile(path) || !FileUtils::isReadable(path))
-        return ErrorPages::build(403, location);
+        response = ErrorPages::build(403, location);
     // The file is readable, but reading it may still fail (disk full, ...).
-    if (!FileUtils::readFile(path, content))
-        return ErrorPages::build(500, location);
-    response.setStatus(200);
-    response.setBody(content, MimeTypes::fromPath(path));
+    else if (!FileUtils::readFile(path, content))
+        response = ErrorPages::build(500, location);
+    else
+    {
+        response.setStatus(200);
+        response.takeBody(content, MimeTypes::fromPath(path));   // moved, not copied
+    }
+    // One variable for every way out: the compiler returns it without copying a big file.
     return response;
 }
 
