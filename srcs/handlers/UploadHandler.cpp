@@ -140,8 +140,7 @@ HttpResponse UploadHandler::saveRawBody(const HttpRequest& request, const RouteR
     std::string name = requestedFileName(request.getPath(), route.location->getPath());
     std::vector<std::string> saved;
 
-    if (request.getBody().empty())
-        return ErrorPages::build(400, route.location);          // nothing to store
+    // An empty body is stored too, as an empty file: the 42 tester posts one and wants a 2xx.
     if (!isUsableFileName(name))
         name = generatedFileName();
     if (!storeFile(store, name, request.getBody(), saved))
