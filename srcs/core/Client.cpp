@@ -95,8 +95,8 @@ void Client::writeOnce()
 
 void Client::handleTimeout()
 {
-    // The script ran too long: it is killed and the answer is 504, like nginx when its
-    // upstream does not answer in time.
+    // The script was silent for too long: it is killed and the answer is 504, like nginx
+    // when its upstream does not answer in time.
     if (_state == CGI)
     {
         Logger::error("CGI timed out, client: " + _info.remoteAddress);
