@@ -12,6 +12,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <string>
@@ -199,6 +200,23 @@ static int reap(pid_t pid)
     return -1;
 }
 
+// The status of a CGI that ends by itself. Its stdout closes a moment before it exits, and
+// the SIGKILL of terminate() must not get ahead of the exit, or the status would say
+// "killed". So this first waits (two seconds at most) until a child is gone, without
+// collecting it; then the CGI is terminated and reaped like the server does it.
+static int exitStatusOf(CgiProcess& cgi)
+{
+    for (int i = 0; i < 200; ++i)
+    {
+        siginfo_t info;
+        std::memset(&info, 0, sizeof(info));
+        if (waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid != 0)
+            break;
+        poll(NULL, 0, 10);   // 10 ms
+    }
+    return reap(cgi.terminate());
+}
+
 static bool exitedWith(int status, int code)
 {
     return status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == code;
@@ -222,7 +240,7 @@ static CgiRun runCgi(const CgiRequest& request, const std::string& body = "",
     CHECK(cgi.start(serverFds));
     run.finished = runToEnd(cgi);
     run.output = cgi.getOutput();
-    run.status = reap(cgi.terminate());
+    run.status = exitStatusOf(cgi);
     return run;
 }
 
@@ -260,7 +278,7 @@ static void testTheOutputIsHandedOver()
     CHECK(output == TEXT_HEADER + "query=name=42\n" + DATA_TEXT);
     CHECK(output.data() == memory);     // the same memory: nothing was copied
     CHECK(cgi.getOutput().empty());
-    CHECK(exitedWith(reap(cgi.terminate()), 0));
+    CHECK(exitedWith(exitStatusOf(cgi), 0));
 }
 
 static void testEmptyBodyIsEofAtOnce()
@@ -271,7 +289,7 @@ static void testEmptyBodyIsEofAtOnce()
     CHECK(cgi.getStdinFd() == -1);   // closed before any poll(): the CGI reads EOF
     CHECK(runToEnd(cgi));
     CHECK(cgi.getOutput() == TEXT_HEADER + "read 0 bytes");
-    CHECK(exitedWith(reap(cgi.terminate()), 0));
+    CHECK(exitedWith(exitStatusOf(cgi), 0));
 }
 
 static void testBodyEndsWithEof()
@@ -286,7 +304,7 @@ static void testBodyEndsWithEof()
     CHECK(cgi.getStdinFd() == -1);   // closed after the last byte: the CGI reads EOF
     CHECK(runToEnd(cgi));
     CHECK(cgi.getOutput() == TEXT_HEADER + "read 7 bytes");
-    CHECK(exitedWith(reap(cgi.terminate()), 0));
+    CHECK(exitedWith(exitStatusOf(cgi), 0));
 }
 
 static void testBigBodyBothWays()
@@ -445,7 +463,7 @@ static void testTwoCgisAtOnce()
 
     CHECK(runToEnd(first));   // while the second one still runs
     CHECK(first.getOutput() == TEXT_HEADER + "read 10 bytes");
-    CHECK(exitedWith(reap(first.terminate()), 0));
+    CHECK(exitedWith(exitStatusOf(first), 0));
     CHECK(reap(second.terminate()) != -1);
 }
 
