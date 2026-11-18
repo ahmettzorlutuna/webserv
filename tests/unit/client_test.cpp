@@ -4,6 +4,7 @@
 //   make && c++ -Wall -Wextra -Werror -std=c++98 -I srcs -I tests/unit
 //       tests/unit/client_test.cpp $(ls srcs/*/*.cpp)
 //       -o obj/client_test && ./obj/client_test
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -948,6 +949,34 @@ static void testCgiBadOutput()
     close(fds[1]);
 }
 
+// A script that does not exist is handed to its program too, which may answer for any path.
+// python3 only complains on its stderr (hidden here), so the answer is a 404: not the 502 of
+// a script that exists and is broken.
+static void testCgiMissingScript()
+{
+    const int terminal = dup(STDERR_FILENO);
+    const int nowhere = open("/dev/null", O_WRONLY);
+    CHECK(terminal != -1 && nowhere != -1);
+    dup2(nowhere, STDERR_FILENO);
+    close(nowhere);
+
+    int     fds[2];
+    Client* client = startCgiRequest(fds, "GET /cgi-bin/nowhere.py HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    runCgi(*client);
+    dup2(terminal, STDERR_FILENO);
+    close(terminal);
+    CHECK(client->getState() == Client::WRITING);
+    CHECK(g_cgiContext.statuses.size() == 1);   // python3 was run, and reaped
+    client->writeOnce();
+    const std::string response = receiveText(fds[1]);
+    CHECK(startsWith(response, "HTTP/1.1 404 Not Found\r\n"));
+    CHECK(!contains(response, CUSTOM_502_PAGE));
+    CHECK(contains(g_accessLog.str(), "\"GET /cgi-bin/nowhere.py HTTP/1.1\" 404 "));
+    CHECK(client->getState() == Client::READING);
+    delete client;
+    close(fds[1]);
+}
+
 // A script that does not finish in time is killed and the answer is 504. The 60 seconds of
 // the client do not count meanwhile, only the 10 of the CGI.
 static void testCgiTimeout()
@@ -1141,6 +1170,7 @@ int main()
     testCgiBody();
     testCgiHead();
     testCgiBadOutput();
+    testCgiMissingScript();
     testCgiTimeout();
     testCgiAnswerGetsItsOwnTimeout();
     testCgiStopsWithTheClient();

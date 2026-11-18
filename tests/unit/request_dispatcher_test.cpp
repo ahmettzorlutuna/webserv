@@ -438,13 +438,39 @@ static void testOtherFilesAreStillServedAsFiles()
     CHECK(!dispatchCgi(location, "GET", "/docs", inRoot("docs")).startCgi);
 }
 
+// The program is asked even for a script that does not exist: it may answer for any path,
+// like the CGI program of the 42 tester, which is posted to "youpla.bla" and has no such
+// file. What the program says then decides (see the fromCgiOutput() test below).
+static void testAMissingScriptIsStillHandedToItsProgram()
+{
+    const LocationConfig location = cgiLocation("GET", "POST");
+
+    const DispatchResult missing =
+        dispatchCgi(location, "POST", "/cgi/no.py?x=1", inRoot("cgi/no.py"), "body");
+    CHECK(missing.startCgi);
+    CHECK(missing.cgi.interpreter == "/usr/bin/python3");
+    CHECK(missing.cgi.scriptName == "no.py");
+    CHECK(missing.cgi.workingDir == inRoot("cgi"));
+    CHECK(missing.cgi.body == "body");
+    CHECK(hasEnv(missing.cgi, "PATH_INFO=/cgi/no.py"));
+    CHECK(hasEnv(missing.cgi, "REQUEST_URI=/cgi/no.py?x=1"));
+
+    // The program runs in the directory of the script: without that directory nothing can
+    // run, so the answer is known at once.
+    const DispatchResult noDirectory =
+        dispatchCgi(location, "GET", "/cgi/nowhere/no.py", inRoot("cgi/nowhere/no.py"));
+    CHECK(!noDirectory.startCgi);
+    CHECK(noDirectory.response.getStatus() == 404);
+    // A file is no directory either.
+    const DispatchResult underAFile =
+        dispatchCgi(location, "GET", "/hello.txt/no.py", inRoot("hello.txt/no.py"));
+    CHECK(!underAFile.startCgi);
+    CHECK(underAFile.response.getStatus() == 404);
+}
+
 static void testAScriptThatCannotRunIsAnError()
 {
     const LocationConfig location = cgiLocation("GET");
-
-    const DispatchResult missing = dispatchCgi(location, "GET", "/cgi/no.py", inRoot("cgi/no.py"));
-    CHECK(!missing.startCgi);
-    CHECK(missing.response.getStatus() == 404);
 
     // A directory that happens to be called "folder.py" is not a script.
     const DispatchResult folder =
@@ -477,19 +503,44 @@ static void testRedirectsAndMethodRulesComeBeforeTheScript()
 static void testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer()
 {
     const RequestDispatcher dispatcher;
+    const RouteResult script = makeRoute(NULL, inRoot("cgi/hello.py"));
 
     const HttpResponse good =
-        dispatcher.fromCgiOutput("Status: 201 Created\nContent-Type: text/plain\n\nmade\n", NULL);
+        dispatcher.fromCgiOutput("Status: 201 Created\nContent-Type: text/plain\n\nmade\n", script);
     CHECK(good.getStatus() == 201);
     CHECK(good.getBody() == "made\n");
     CHECK(hasHeaderLine(good, "Content-Type: text/plain"));
 
     // Output that is no answer (a crashed or silent script) is a 502 with our own page.
-    const HttpResponse silent = dispatcher.fromCgiOutput("", NULL);
+    const HttpResponse silent = dispatcher.fromCgiOutput("", script);
     CHECK(silent.getStatus() == 502);
     CHECK(silent.getBody() == ErrorPages::build(502, NULL).getBody());
-    CHECK(dispatcher.fromCgiOutput("Traceback (most recent call last):\n  boom\n", NULL)
+    CHECK(dispatcher.fromCgiOutput("Traceback (most recent call last):\n  boom\n", script)
               .getStatus() == 502);                  // a Python error: no header block
+}
+
+// The program was run for a script that does not exist. An answer of the program is the
+// answer; without one the script was simply not found (python3 prints "can't open file" on
+// its stderr and nothing on its stdout).
+static void testFromCgiOutputForAScriptThatDoesNotExist()
+{
+    const RequestDispatcher dispatcher;
+    LocationConfig location = cgiLocation("GET");
+    FileUtils::writeFile(inRoot("hello.txt"), "hello\n");
+    location.setErrorPage(404, "/hello.txt");                   // any file shows which page it is
+    const RouteResult missing = makeRoute(&location, inRoot("cgi/no.py"));
+
+    const HttpResponse answered =
+        dispatcher.fromCgiOutput("Status: 200 OK\r\nContent-Type: text/html\r\n\r\nUPPER", missing);
+    CHECK(answered.getStatus() == 200);
+    CHECK(answered.getBody() == "UPPER");
+
+    const HttpResponse silent = dispatcher.fromCgiOutput("", missing);
+    CHECK(silent.getStatus() == 404);
+    CHECK(silent.getBody() == "hello\n");                       // the error_page of the location
+    CHECK(dispatcher.fromCgiOutput("no header block", missing).getStatus() == 404);
+    CHECK(dispatcher.fromCgiOutput("", makeRoute(NULL, inRoot("cgi/no.py"))).getBody()
+          == ErrorPages::build(404, NULL).getBody());
 }
 
 int main()
@@ -498,9 +549,11 @@ int main()
     testAScriptIsHandedToTheCore();
     testTheInterpreterDependsOnTheExtension();
     testOtherFilesAreStillServedAsFiles();
+    testAMissingScriptIsStillHandedToItsProgram();
     testAScriptThatCannotRunIsAnError();
     testRedirectsAndMethodRulesComeBeforeTheScript();
     testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer();
+    testFromCgiOutputForAScriptThatDoesNotExist();
     testMakeErrorUsesErrorPages();
     testGetServesTheStaticSite();
     testHeadIsAGetWithoutBody();

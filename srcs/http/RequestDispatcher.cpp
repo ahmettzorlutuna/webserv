@@ -52,15 +52,24 @@ namespace
         return result;
     }
 
-    // The script of a CGI request: it has to be a readable file; then the core is asked to
-    // run it. A directory that is called "x.py" is no script.
+    // The script of a CGI request; the core is asked to run it. What exists has to be a
+    // readable file: a directory that is called "x.py" is no script. A script that does not
+    // exist is handed to the program all the same, like nginx hands every matching request to
+    // its FastCGI server: the program may answer for any path (the one of the 42 tester
+    // does). If it has no answer, the request ends as a 404 (see fromCgiOutput()). Only the
+    // directory has to be there, because the program runs in it.
     DispatchResult startScript(const HttpRequest& request, const RouteResult& route,
                                const ConnectionInfo& connection, const std::string& interpreter)
     {
-        if (!FileUtils::isRegularFile(route.fsPath))
+        if (FileUtils::exists(route.fsPath))
+        {
+            if (!FileUtils::isRegularFile(route.fsPath))
+                return answerWith(ErrorPages::build(404, route.location));
+            if (!FileUtils::isReadable(route.fsPath))
+                return answerWith(ErrorPages::build(403, route.location));
+        }
+        else if (!FileUtils::isDirectory(FileUtils::getDirectory(route.fsPath)))
             return answerWith(ErrorPages::build(404, route.location));
-        if (!FileUtils::isReadable(route.fsPath))
-            return answerWith(ErrorPages::build(403, route.location));
 
         DispatchResult result;
         result.startCgi = true;
@@ -122,12 +131,13 @@ HttpResponse RequestDispatcher::makeError(int status, const LocationConfig* loca
 }
 
 HttpResponse RequestDispatcher::fromCgiOutput(const std::string& rawOutput,
-                                              const LocationConfig* location) const
+                                              const RouteResult& route) const
 {
     HttpResponse response;
 
-    // A script that printed nothing, or something that is no answer, is a bad gateway.
-    if (!CgiResponseParser::parse(rawOutput, response))
-        return makeError(502, location);
-    return response;
+    if (CgiResponseParser::parse(rawOutput, response))
+        return response;
+    // Nothing was printed, or something that is no answer. For a script that exists this is
+    // a bad gateway; one that does not exist was simply not found by its program.
+    return makeError(FileUtils::exists(route.fsPath) ? 502 : 404, route.location);
 }
