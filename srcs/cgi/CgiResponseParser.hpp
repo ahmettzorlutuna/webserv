@@ -12,16 +12,18 @@ class CgiResponseParser
 {
 public:
     // Fills `response` from the raw output and returns true; returns false, and leaves
-    // `response` untouched, when the output is not a valid CGI answer (empty, no empty line
-    // after the headers, a line that is not "Name: value", a bad Status). The caller answers
-    // 502 Bad Gateway then.
+    // `response` and `raw` untouched, when the output is not a valid CGI answer (empty, no
+    // empty line after the headers, a line that is not "Name: value", a bad Status). The
+    // caller answers 502 Bad Gateway then.
+    // The body is moved out of `raw` into the response, not copied (it may be 100 MB): after
+    // a success `raw` holds nothing useful any more.
     //  - "Status: 404 Not Found" sets the code (200..599); no Status means 200, or 302 when
     //    there is a Location header;
     //  - no Content-Type means text/html;
     //  - Content-Length, Transfer-Encoding and Connection from the script are dropped: the
     //    response writes its own;
     //  - other headers are kept, a repeated name (Set-Cookie) as several lines.
-    static bool parse(const std::string& raw, HttpResponse& response);
+    static bool parse(std::string& raw, HttpResponse& response);
 };
 
 #endif

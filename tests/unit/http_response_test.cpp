@@ -228,6 +228,56 @@ static void testCopiesKeepTheHeadOnlyFlag()
     CHECK(!assigned.isHeadOnly());
 }
 
+// takeBody() is setBody() for a body that may be big: the bytes are not copied, the string
+// of the caller gives its memory to the response.
+static void testTakeBodyMovesTheBody()
+{
+    HttpResponse      response;
+    std::string       body(100000, 'x');
+    const char* const memory = body.data();
+
+    response.takeBody(body, "application/octet-stream");
+    CHECK(response.getBody().size() == 100000);
+    CHECK(response.getBody().data() == memory);                 // the same memory: no copy
+    CHECK(body.empty());                                        // what the response held before
+    CHECK(countOf(response.serialize(), "Content-Type: application/octet-stream\r\n") == 1);
+    CHECK(countOf(response.serialize(), "Content-Length: 100000\r\n") == 1);
+
+    // A second body replaces the first one, and the caller gets the old one back.
+    std::string second = "new";
+    response.takeBody(second, "text/plain");
+    CHECK(response.getBody() == "new");
+    CHECK(second.size() == 100000);
+    CHECK(countOf(response.serialize(), "Content-Type: ") == 1);
+}
+
+// swap() exchanges two whole responses: status, headers, body and both flags.
+static void testSwapExchangesEverything()
+{
+    HttpResponse first;
+    HttpResponse second;
+
+    first.setStatus(404);
+    first.setHeader("X-First", "1");
+    first.setBody(std::string(100000, 'a'), "text/plain");
+    first.setKeepAlive(true);
+    first.setHeadOnly(true);
+    second.setStatus(201);
+    second.setBody("b", "text/html");
+    const char* const memory = first.getBody().data();
+    const std::string firstBytes = first.serialize();
+    const std::string secondBytes = second.serialize();
+
+    first.swap(second);
+    CHECK(second.getStatus() == 404 && second.isKeepAlive() && second.isHeadOnly());
+    CHECK(second.getBody().data() == memory);                   // moved, not copied
+    CHECK(first.getStatus() == 201 && !first.isKeepAlive() && !first.isHeadOnly());
+    CHECK(first.getBody() == "b");
+    // Only the Date could differ, and not within one test.
+    CHECK(second.serialize() == firstBytes);
+    CHECK(first.serialize() == secondBytes);
+}
+
 static void testNoContentHasNoLengthAndNoBody()
 {
     HttpResponse response;
@@ -256,6 +306,8 @@ int main()
     testHeadOnlyResponse();
     testHeadOnlyWithoutBodyOrWithAnErrorPage();
     testCopiesKeepTheHeadOnlyFlag();
+    testTakeBodyMovesTheBody();
+    testSwapExchangesEverything();
     testNoContentHasNoLengthAndNoBody();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;

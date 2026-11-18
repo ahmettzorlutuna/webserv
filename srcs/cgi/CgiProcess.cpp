@@ -89,8 +89,9 @@ namespace
     }
 }
 
-CgiProcess::CgiProcess(const CgiRequest& request)
+CgiProcess::CgiProcess(const CgiRequest& request, std::string& body)
     : _request(request),
+      _body(),
       _pid(-1),
       _stdinFd(-1),
       _stdoutFd(-1),
@@ -98,6 +99,7 @@ CgiProcess::CgiProcess(const CgiRequest& request)
       _output(),
       _lastActivity(std::time(NULL))
 {
+    _body.swap(body);
 }
 
 CgiProcess::~CgiProcess()
@@ -141,7 +143,7 @@ bool CgiProcess::start(const std::vector<int>& serverFds)
     _stdinFd = toChild[1];
     _stdoutFd = fromChild[0];
     _lastActivity = std::time(NULL);
-    if (_request.body.empty())
+    if (_body.empty())
         closeStdin();   // nothing to send: the CGI reads EOF at once
     return true;
 }
@@ -181,8 +183,7 @@ void CgiProcess::writeOnce()
 {
     if (_stdinFd == -1)
         return;
-    const ssize_t written = write(_stdinFd, _request.body.data() + _bodyOffset,
-                                  _request.body.size() - _bodyOffset);
+    const ssize_t written = write(_stdinFd, _body.data() + _bodyOffset, _body.size() - _bodyOffset);
     if (written <= 0)   // -1: the CGI exited or closed its stdin (errno is not read)
     {
         closeStdin();   // the output is still read
@@ -190,7 +191,7 @@ void CgiProcess::writeOnce()
     }
     _bodyOffset += static_cast<size_t>(written);
     _lastActivity = std::time(NULL);
-    if (_bodyOffset == _request.body.size())
+    if (_bodyOffset == _body.size())
         closeStdin();   // EOF tells the CGI that the body is complete
 }
 
@@ -243,6 +244,14 @@ const std::string& CgiProcess::getOutput() const
     return _output;
 }
 
+void CgiProcess::takeOutput(std::string& output)
+{
+    std::string().swap(output);   // whatever `output` held is freed, not kept by us
+    _output.swap(output);
+}
+
+// Nothing more is written after this, so the body is freed now: while the output of the CGI
+// comes in, a big body does not have to stay in memory next to it.
 void CgiProcess::closeStdin()
 {
     if (_stdinFd != -1)
@@ -250,6 +259,8 @@ void CgiProcess::closeStdin()
         close(_stdinFd);
         _stdinFd = -1;
     }
+    std::string().swap(_body);
+    _bodyOffset = 0;
 }
 
 void CgiProcess::closeStdout()

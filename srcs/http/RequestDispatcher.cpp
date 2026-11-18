@@ -43,12 +43,13 @@ namespace
         return response;
     }
 
-    // A decision that is simply an answer, no CGI.
-    DispatchResult answerWith(const HttpResponse& response)
+    // A decision that is simply an answer, no CGI. The answer is taken by value and swapped
+    // in: its body (a file may be big) is not copied on the way.
+    DispatchResult answerWith(HttpResponse response)
     {
         DispatchResult result;
 
-        result.response = response;
+        result.response.swap(response);
         return result;
     }
 
@@ -130,14 +131,15 @@ HttpResponse RequestDispatcher::makeError(int status, const LocationConfig* loca
     return ErrorPages::build(status, location);
 }
 
-HttpResponse RequestDispatcher::fromCgiOutput(const std::string& rawOutput,
+HttpResponse RequestDispatcher::fromCgiOutput(std::string& rawOutput,
                                               const RouteResult& route) const
 {
     HttpResponse response;
 
-    if (CgiResponseParser::parse(rawOutput, response))
-        return response;
-    // Nothing was printed, or something that is no answer. For a script that exists this is
+    // Nothing was printed, or something that is no answer: for a script that exists this is
     // a bad gateway; one that does not exist was simply not found by its program.
-    return makeError(FileUtils::exists(route.fsPath) ? 502 : 404, route.location);
+    // (One variable for both ways out: the compiler returns it without copying its body.)
+    if (!CgiResponseParser::parse(rawOutput, response))
+        response = makeError(FileUtils::exists(route.fsPath) ? 502 : 404, route.location);
+    return response;
 }

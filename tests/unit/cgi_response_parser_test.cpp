@@ -23,12 +23,14 @@ static size_t countOf(const std::string& text, const std::string& needle)
     return count;
 }
 
-// Parses `raw`; `ok` tells whether the output was accepted.
+// Parses `raw`; `ok` tells whether the output was accepted. (The parser takes the body out
+// of the string it is given, so it gets its own one.)
 static HttpResponse parse(const std::string& raw, bool& ok)
 {
     HttpResponse response;
+    std::string  output = raw;
 
-    ok = CgiResponseParser::parse(raw, response);
+    ok = CgiResponseParser::parse(output, response);
     return response;
 }
 
@@ -192,11 +194,28 @@ static void testOutputThatIsNotAnAnswerIsABadGateway()
 static void testAFailureLeavesTheResponseAsItWas()
 {
     HttpResponse response;
+    std::string  output = "Status: 404\nbogus\n\nx";
 
     response.setStatus(418);
-    CHECK(!CgiResponseParser::parse("Status: 404\nbogus\n\nx", response));
+    CHECK(!CgiResponseParser::parse(output, response));
     CHECK(response.getStatus() == 418);
     CHECK(response.getBody().empty());
+    CHECK(output == "Status: 404\nbogus\n\nx");    // and the output too
+}
+
+// The body is not copied: the string that held the output gives its memory to the response.
+// (A copy would get an address of its own.)
+static void testTheBodyIsMovedOutOfTheOutput()
+{
+    const std::string body(1000000, 'x');
+    std::string       output = "Content-Type: text/plain\r\n\r\n" + body;
+    const char* const memory = output.data();
+    HttpResponse      response;
+
+    CHECK(CgiResponseParser::parse(output, response));
+    CHECK(response.getBody() == body);
+    CHECK(response.getBody().data() == memory);
+    CHECK(output.empty());
 }
 
 int main()
@@ -212,6 +231,7 @@ int main()
     testTheBodyStartsAfterTheFirstEmptyLine();
     testOutputThatIsNotAnAnswerIsABadGateway();
     testAFailureLeavesTheResponseAsItWas();
+    testTheBodyIsMovedOutOfTheOutput();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;
 }

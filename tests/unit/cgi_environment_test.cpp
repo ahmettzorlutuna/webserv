@@ -134,7 +134,6 @@ static void testTheScriptIsRunFromItsOwnDirectory()
     CHECK(cgi.interpreter == "/usr/bin/python3");
     CHECK(cgi.scriptName == "hello.py");
     CHECK(cgi.workingDir == "www/cgi-bin");
-    CHECK(cgi.body.empty());
 
     const CgiRequest local = build(request, NULL, "hello.py");     // no directory in the path
     CHECK(local.scriptName == "hello.py");
@@ -150,14 +149,16 @@ static void testAGetHasNoBodyVariables()
     CHECK(envValue(cgi, "QUERY_STRING") == "");                    // present, but empty
 }
 
-static void testAPostBodyGoesToStdinAndItsLengthToTheEnvironment()
+// The body itself stays in the request (the core moves it to the script's stdin): only its
+// length and its type go into the environment.
+static void testTheLengthAndTheTypeOfAPostBodyGoToTheEnvironment()
 {
     HttpRequest request = makeRequest("POST", "/cgi-bin/form.py");
     request.setHeader("Content-Type", "application/x-www-form-urlencoded");
     request.setBody("a=1&b=2");
     const CgiRequest cgi = build(request);
 
-    CHECK(cgi.body == "a=1&b=2");
+    CHECK(request.getBody() == "a=1&b=2");
     CHECK(envValue(cgi, "REQUEST_METHOD") == "POST");
     CHECK(envValue(cgi, "CONTENT_LENGTH") == "7");
     CHECK(envValue(cgi, "CONTENT_TYPE") == "application/x-www-form-urlencoded");
@@ -272,7 +273,7 @@ int main()
     testThePathAndTheTargetOfTheRequest();
     testTheScriptIsRunFromItsOwnDirectory();
     testAGetHasNoBodyVariables();
-    testAPostBodyGoesToStdinAndItsLengthToTheEnvironment();
+    testTheLengthAndTheTypeOfAPostBodyGoToTheEnvironment();
     testHeadersBecomeHttpVariables();
     testContentTypeAndLengthAreNotRepeatedAsHttpVariables();
     testHeadersThatCouldMisleadTheScriptAreDropped();

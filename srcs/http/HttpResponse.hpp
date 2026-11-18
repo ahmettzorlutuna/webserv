@@ -25,6 +25,11 @@ public:
     void addHeader(const std::string& name, const std::string& value);
     // Sets the body and its Content-Type header.
     void setBody(const std::string& body, const std::string& contentType);
+    // The same without copying a byte, for a body that may be big (a file, the output of a
+    // CGI): the two strings are exchanged, so `body` is left with what the response held.
+    void takeBody(std::string& body, const std::string& contentType);
+    // Exchanges everything with `other`; no body is copied.
+    void swap(HttpResponse& other);
     void setKeepAlive(bool keepAlive);
     // The answer to a HEAD request: serialize() writes the headers, Content-Length included
     // (the size the body would have), but not the body itself.

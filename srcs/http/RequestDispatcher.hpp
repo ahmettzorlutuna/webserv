@@ -43,7 +43,8 @@ public:
     // empty or invalid is a 502, or a 404 when the script of `route` does not exist: the
     // program had nothing to run. Both use the error_page of the location like every other
     // error (no location: the default page).
-    HttpResponse fromCgiOutput(const std::string& rawOutput, const RouteResult& route) const;
+    // The body is moved out of `rawOutput`, not copied: it holds nothing useful afterwards.
+    HttpResponse fromCgiOutput(std::string& rawOutput, const RouteResult& route) const;
 
 private:
     // The decision without the HEAD rule: redirect, 405, a CGI script or a handler, in that

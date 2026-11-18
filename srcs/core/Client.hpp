@@ -63,7 +63,7 @@ private:
     void        startNextRequest();
     void        startDraining();
     void        queueContinue();
-    void        queueResponse(HttpResponse response, bool keepAlive);
+    void        queueResponse(HttpResponse& response, bool keepAlive);
     std::string requestLine() const;
 
     int                              _fd;
