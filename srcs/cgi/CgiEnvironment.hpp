@@ -8,8 +8,8 @@
 #include "http/HttpRequest.hpp"
 #include "http/Router.hpp"
 
-// Turns an HTTP request into everything a CGI script gets (RFC 3875): the environment
-// variables, the body for its stdin, the directory it runs in.
+// Turns an HTTP request into what a CGI script is started with (RFC 3875): the environment
+// variables and the directory it runs in. The body for its stdin stays in the request.
 class CgiEnvironment
 {
 public:

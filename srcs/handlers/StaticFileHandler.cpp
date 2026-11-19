@@ -25,11 +25,15 @@ namespace
 
     // "/docs" -> "/docs/", "/my%20dir?x=1" -> "/my%20dir/?x=1". The raw form of the request
     // target is used, not the decoded path: a Location header must stay a valid URL.
+    // It starts with one slash only: "//docs/" would be read as the host "docs" by a browser.
     HttpResponse redirectToDirectory(const HttpRequest& request)
     {
         const std::string& uri = request.getUri();
         const std::string::size_type queryPos = uri.find('?');
-        std::string target = uri.substr(0, queryPos) + "/";
+        std::string path = uri.substr(0, queryPos);
+        const std::string::size_type nameStart = path.find_first_not_of('/');
+        path.erase(0, nameStart == std::string::npos ? path.size() : nameStart);
+        std::string target = "/" + path + "/";
         HttpResponse response = ErrorPages::build(301, NULL);
 
         if (queryPos != std::string::npos)
@@ -66,12 +70,16 @@ HttpResponse StaticFileHandler::serveFile(const std::string& path,
 
     // Say "forbidden" for what we must not or cannot send, before trying to read it.
     if (!FileUtils::isRegularFile(path) || !FileUtils::isReadable(path))
-        return ErrorPages::build(403, location);
+        response = ErrorPages::build(403, location);
     // The file is readable, but reading it may still fail (disk full, ...).
-    if (!FileUtils::readFile(path, content))
-        return ErrorPages::build(500, location);
-    response.setStatus(200);
-    response.setBody(content, MimeTypes::fromPath(path));
+    else if (!FileUtils::readFile(path, content))
+        response = ErrorPages::build(500, location);
+    else
+    {
+        response.setStatus(200);
+        response.takeBody(content, MimeTypes::fromPath(path));   // moved, not copied
+    }
+    // One variable for every way out: the compiler returns it without copying a big file.
     return response;
 }
 

@@ -74,7 +74,6 @@ CgiRequest CgiEnvironment::build(const HttpRequest& request, const RouteResult& 
     cgi.interpreter = interpreter;
     cgi.scriptName = FileUtils::getBasename(route.fsPath);
     cgi.workingDir = FileUtils::getDirectory(route.fsPath);
-    cgi.body = request.getBody();
 
     std::vector<std::string>& env = cgi.env;
     addVariable(env, "GATEWAY_INTERFACE", "CGI/1.1");
@@ -92,8 +91,8 @@ CgiRequest CgiEnvironment::build(const HttpRequest& request, const RouteResult& 
     addVariable(env, "REQUEST_URI", request.getUri());
     addVariable(env, "QUERY_STRING", request.getQuery());
     addVariable(env, "REDIRECT_STATUS", "200");                // php-cgi refuses to run without it
-    if (!cgi.body.empty())
-        addVariable(env, "CONTENT_LENGTH", StringUtils::toString(cgi.body.size()));
+    if (!request.getBody().empty())
+        addVariable(env, "CONTENT_LENGTH", StringUtils::toString(request.getBody().size()));
     if (request.hasHeader("Content-Type"))
         addVariable(env, "CONTENT_TYPE", request.getHeader("Content-Type"));
 

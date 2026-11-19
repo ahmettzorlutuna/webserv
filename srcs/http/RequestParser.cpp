@@ -10,7 +10,6 @@ const int STATUS_BAD_REQUEST = 400;
 const int STATUS_NOT_IMPLEMENTED = 501;
 const int STATUS_VERSION_NOT_SUPPORTED = 505;
 const int STATUS_URI_TOO_LONG = 414;
-const int STATUS_LENGTH_REQUIRED = 411;
 const int STATUS_HEADER_TOO_LARGE = 431;
 const int STATUS_PAYLOAD_TOO_LARGE = 413;
 
@@ -313,8 +312,9 @@ bool RequestParser::validateHeaders()
         _state = (_contentLength == 0) ? COMPLETE : BODY;
         return true;
     }
-    if (_request.getMethod() == "POST")
-        return fail(STATUS_LENGTH_REQUIRED);
+    // Neither a length nor a coding: the request has no body (RFC 9112, section 6.3). A POST
+    // like that is an empty one, and its location decides what it gets (a 405, an empty file,
+    // the answer of a script), like with nginx.
     _state = COMPLETE;
     return true;
 }
@@ -526,6 +526,12 @@ const HttpRequest& RequestParser::getRequest() const
     return _request;
 }
 
+void RequestParser::takeBody(std::string& body)
+{
+    std::string().swap(body);   // whatever `body` held is freed, not handed to the request
+    _request.swapBody(body);
+}
+
 bool RequestParser::isIdle() const
 {
     return _state == REQUEST_LINE && _buffer.empty();
@@ -534,6 +540,10 @@ bool RequestParser::isIdle() const
 void RequestParser::reset()
 {
     // _buffer is kept: it may already hold the start of the next (pipelined) request.
+    // The body is freed here: assigning an empty request would keep its memory for as long
+    // as the connection stays open.
+    std::string body;
+    _request.swapBody(body);
     _request = HttpRequest();
     _bodyLimit = 0;
     _errorStatus = 0;

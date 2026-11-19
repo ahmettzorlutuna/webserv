@@ -402,8 +402,7 @@ static void testAScriptIsHandedToTheCore()
     const DispatchResult post =
         dispatchCgi(location, "POST", "/cgi/hello.py", inRoot("cgi/hello.py"), "a=1");
     CHECK(post.startCgi);
-    CHECK(post.cgi.body == "a=1");
-    CHECK(hasEnv(post.cgi, "CONTENT_LENGTH=3"));
+    CHECK(hasEnv(post.cgi, "CONTENT_LENGTH=3"));                // the body stays in the request
 
     // HEAD runs the script too, where it is allowed; the core removes the body of its answer.
     CHECK(dispatchCgi(cgiLocation("GET", "HEAD"), "HEAD", "/cgi/hello.py", inRoot("cgi/hello.py"))
@@ -451,7 +450,7 @@ static void testAMissingScriptIsStillHandedToItsProgram()
     CHECK(missing.cgi.interpreter == "/usr/bin/python3");
     CHECK(missing.cgi.scriptName == "no.py");
     CHECK(missing.cgi.workingDir == inRoot("cgi"));
-    CHECK(missing.cgi.body == "body");
+    CHECK(hasEnv(missing.cgi, "CONTENT_LENGTH=4"));
     CHECK(hasEnv(missing.cgi, "PATH_INFO=/cgi/no.py"));
     CHECK(hasEnv(missing.cgi, "REQUEST_URI=/cgi/no.py?x=1"));
 
@@ -500,23 +499,41 @@ static void testRedirectsAndMethodRulesComeBeforeTheScript()
     CHECK(redirected.response.getStatus() == 301);
 }
 
-static void testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer()
+// fromCgiOutput() for an output given as text: the dispatcher takes the body out of the
+// string it gets, so it gets its own one.
+static HttpResponse answerFor(const std::string& output, const RouteResult& route)
 {
     const RequestDispatcher dispatcher;
+    std::string             raw = output;
+
+    return dispatcher.fromCgiOutput(raw, route);
+}
+
+static void testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer()
+{
     const RouteResult script = makeRoute(NULL, inRoot("cgi/hello.py"));
 
     const HttpResponse good =
-        dispatcher.fromCgiOutput("Status: 201 Created\nContent-Type: text/plain\n\nmade\n", script);
+        answerFor("Status: 201 Created\nContent-Type: text/plain\n\nmade\n", script);
     CHECK(good.getStatus() == 201);
     CHECK(good.getBody() == "made\n");
     CHECK(hasHeaderLine(good, "Content-Type: text/plain"));
 
     // Output that is no answer (a crashed or silent script) is a 502 with our own page.
-    const HttpResponse silent = dispatcher.fromCgiOutput("", script);
+    const HttpResponse silent = answerFor("", script);
     CHECK(silent.getStatus() == 502);
     CHECK(silent.getBody() == ErrorPages::build(502, NULL).getBody());
-    CHECK(dispatcher.fromCgiOutput("Traceback (most recent call last):\n  boom\n", script)
-              .getStatus() == 502);                  // a Python error: no header block
+    CHECK(answerFor("Traceback (most recent call last):\n  boom\n", script).getStatus()
+          == 502);                                   // a Python error: no header block
+
+    // The body is moved into the answer: the output gives its memory away, nothing is copied.
+    const RequestDispatcher dispatcher;
+    const std::string       body(1000000, 'x');
+    std::string             output = "Content-Type: text/plain\n\n" + body;
+    const char* const       memory = output.data();
+    const HttpResponse      big = dispatcher.fromCgiOutput(output, script);
+    CHECK(big.getBody() == body);
+    CHECK(big.getBody().data() == memory);
 }
 
 // The program was run for a script that does not exist. An answer of the program is the
@@ -524,22 +541,21 @@ static void testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer()
 // its stderr and nothing on its stdout).
 static void testFromCgiOutputForAScriptThatDoesNotExist()
 {
-    const RequestDispatcher dispatcher;
     LocationConfig location = cgiLocation("GET");
     FileUtils::writeFile(inRoot("hello.txt"), "hello\n");
     location.setErrorPage(404, "/hello.txt");                   // any file shows which page it is
     const RouteResult missing = makeRoute(&location, inRoot("cgi/no.py"));
 
     const HttpResponse answered =
-        dispatcher.fromCgiOutput("Status: 200 OK\r\nContent-Type: text/html\r\n\r\nUPPER", missing);
+        answerFor("Status: 200 OK\r\nContent-Type: text/html\r\n\r\nUPPER", missing);
     CHECK(answered.getStatus() == 200);
     CHECK(answered.getBody() == "UPPER");
 
-    const HttpResponse silent = dispatcher.fromCgiOutput("", missing);
+    const HttpResponse silent = answerFor("", missing);
     CHECK(silent.getStatus() == 404);
     CHECK(silent.getBody() == "hello\n");                       // the error_page of the location
-    CHECK(dispatcher.fromCgiOutput("no header block", missing).getStatus() == 404);
-    CHECK(dispatcher.fromCgiOutput("", makeRoute(NULL, inRoot("cgi/no.py"))).getBody()
+    CHECK(answerFor("no header block", missing).getStatus() == 404);
+    CHECK(answerFor("", makeRoute(NULL, inRoot("cgi/no.py"))).getBody()
           == ErrorPages::build(404, NULL).getBody());
 }
 

@@ -141,7 +141,7 @@ namespace
     }
 }
 
-bool CgiResponseParser::parse(const std::string& raw, HttpResponse& response)
+bool CgiResponseParser::parse(std::string& raw, HttpResponse& response)
 {
     std::string::size_type endPosition = 0;
     std::string::size_type endLength = 0;
@@ -160,7 +160,8 @@ bool CgiResponseParser::parse(const std::string& raw, HttpResponse& response)
         response.setStatus(headers.hasLocation ? REDIRECT_STATUS : 200);
     for (size_t i = 0; i < headers.others.size(); ++i)
         response.addHeader(headers.others[i].first, headers.others[i].second);
-    response.setBody(raw.substr(endPosition + endLength),
-                     headers.contentType.empty() ? DEFAULT_CONTENT_TYPE : headers.contentType);
+    // The headers are cut off, and what is left is the body: it stays in its own memory.
+    raw.erase(0, endPosition + endLength);
+    response.takeBody(raw, headers.contentType.empty() ? DEFAULT_CONTENT_TYPE : headers.contentType);
     return true;
 }

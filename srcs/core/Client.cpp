@@ -101,13 +101,15 @@ void Client::handleTimeout()
     {
         Logger::error("CGI timed out, client: " + _info.remoteAddress);
         stopCgi();
-        queueResponse(_dispatcher.makeError(504, _route.location), _parser.getRequest().isKeepAlive());
+        HttpResponse timeout = _dispatcher.makeError(504, _route.location);
+        queueResponse(timeout, _parser.getRequest().isKeepAlive());
         return;
     }
     // Part of a request came and the rest never did: answer 408 like nginx.
     if (_state == READING && !_parser.isIdle())
     {
-        queueResponse(_dispatcher.makeError(408, _route.location), false);
+        HttpResponse timeout = _dispatcher.makeError(408, _route.location);
+        queueResponse(timeout, false);
         return;
     }
     // An idle connection, a client that does not read its response, or the end of draining:
@@ -167,12 +169,15 @@ bool Client::isCgiDone() const
 
 // The output becomes the response, or an error when it is no valid CGI answer: an empty
 // output too (a script that crashed, one that wrote too much, or one that does not exist).
+// The output is moved from the CGI into the response: it may be big, and is never copied.
 void Client::finishCgi()
 {
     if (!isCgiDone())
         return;
-    const HttpResponse response = _dispatcher.fromCgiOutput(_cgi->getOutput(), _route);
+    std::string output;
+    _cgi->takeOutput(output);
     stopCgi();
+    HttpResponse response = _dispatcher.fromCgiOutput(output, _route);
     queueResponse(response, _parser.getRequest().isKeepAlive());
 }
 
@@ -196,12 +201,13 @@ void Client::processRequest()
     {
         // An invalid request: the bytes after it cannot be trusted, so the connection closes.
         // Before the headers are in, _route.location is NULL and the default page is used.
-        queueResponse(_dispatcher.makeError(_parser.getErrorStatus(), _route.location), false);
+        HttpResponse refused = _dispatcher.makeError(_parser.getErrorStatus(), _route.location);
+        queueResponse(refused, false);
         return;
     }
     if (status != RequestParser::DONE)
         return;   // NEED_MORE: the next recv() brings the rest
-    const DispatchResult result = _dispatcher.dispatch(_parser.getRequest(), _route, _info);
+    DispatchResult result = _dispatcher.dispatch(_parser.getRequest(), _route, _info);
     if (result.startCgi)
         startCgi(result.cgi);
     else
@@ -210,14 +216,19 @@ void Client::processRequest()
 
 // The output of the script will be the response (see finishCgi()). If it cannot even start
 // (no fds or processes left), the answer is 500 at once; start() logs why.
+// The body of the request moves to the CGI, which writes it to the script: nothing else
+// needs it any more, and a big body is never held twice.
 void Client::startCgi(const CgiRequest& request)
 {
     const std::vector<int> serverFds = _cgiContext.getServerFds();
-    _cgi = new CgiProcess(request);
+    std::string            body;
+    _parser.takeBody(body);
+    _cgi = new CgiProcess(request, body);
     if (!_cgi->start(serverFds))
     {
         stopCgi();
-        queueResponse(_dispatcher.makeError(500, _route.location), _parser.getRequest().isKeepAlive());
+        HttpResponse failed = _dispatcher.makeError(500, _route.location);
+        queueResponse(failed, _parser.getRequest().isKeepAlive());
         return;
     }
     _state = CGI;
@@ -263,7 +274,8 @@ void Client::queueContinue()
 }
 
 // Logs the response and stores it: writeOnce() sends it over as many iterations as needed.
-void Client::queueResponse(HttpResponse response, bool keepAlive)
+// The caller's response is used as it is (its flags are set here), so its body is not copied.
+void Client::queueResponse(HttpResponse& response, bool keepAlive)
 {
     // The answer to HEAD never has a body, whatever made it: a CGI, a parser error, a timeout.
     if (_parser.getRequest().getMethod() == "HEAD")
@@ -271,7 +283,7 @@ void Client::queueResponse(HttpResponse response, bool keepAlive)
     response.setKeepAlive(keepAlive);
     const size_t bodyBytes = response.isHeadOnly() ? 0 : response.getBody().size();
     Logger::access(_info.remoteAddress, requestLine(), response.getStatus(), bodyBytes);
-    _sendBuffer = response.serialize();
+    response.serialize().swap(_sendBuffer);   // an assignment would copy the whole response
     _sendOffset = 0;
     _keepAlive = keepAlive;
     _lastActivity = std::time(NULL);   // the response gets a whole timeout to be sent

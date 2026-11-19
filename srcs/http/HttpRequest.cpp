@@ -1,5 +1,7 @@
 #include "http/HttpRequest.hpp"
 
+#include <vector>
+
 #include "utils/StringUtils.hpp"
 
 HttpRequest::HttpRequest()
@@ -79,6 +81,11 @@ void HttpRequest::appendBody(const char* data, size_t length)
     _body.append(data, length);
 }
 
+void HttpRequest::swapBody(std::string& other)
+{
+    _body.swap(other);
+}
+
 // --- Getters ----------------------------------------------------------------
 
 const std::string& HttpRequest::getMethod() const
@@ -129,12 +136,29 @@ const std::string& HttpRequest::getBody() const
     return _body;
 }
 
+// The Connection header is a list ("close, TE"): true when `option` is one of its words,
+// whatever their letter case.
+static bool hasConnectionOption(const std::string& header, const std::string& option)
+{
+    const std::vector<std::string> words = StringUtils::split(header, ',');
+
+    for (size_t i = 0; i < words.size(); ++i)
+    {
+        if (StringUtils::toLower(StringUtils::trim(words[i])) == option)
+            return true;
+    }
+    return false;
+}
+
 bool HttpRequest::isKeepAlive() const
 {
-    const std::string connection = StringUtils::toLower(getHeader("Connection"));
-    // HTTP/1.1 keeps the connection open unless the client says "close";
-    // HTTP/1.0 closes it unless the client asks for "keep-alive".
+    const std::string connection = getHeader("Connection");
+
+    // "close" always wins. Without it HTTP/1.1 keeps the connection open, and HTTP/1.0
+    // closes it unless the client asks for "keep-alive".
+    if (hasConnectionOption(connection, "close"))
+        return false;
     if (_version == "HTTP/1.0")
-        return connection == "keep-alive";
-    return connection != "close";
+        return hasConnectionOption(connection, "keep-alive");
+    return true;
 }

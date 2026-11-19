@@ -12,6 +12,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <string>
@@ -134,14 +135,13 @@ static size_t openFdCount()
     return fds.size();
 }
 
-static CgiRequest makeRequest(const std::string& script, const std::string& body)
+static CgiRequest makeRequest(const std::string& script)
 {
     CgiRequest request;
     request.interpreter = PYTHON;
     request.scriptName = script;
     request.workingDir = SCRIPT_DIR;
     request.env.push_back("QUERY_STRING=name=42");
-    request.body = body;
     return request;
 }
 
@@ -200,6 +200,23 @@ static int reap(pid_t pid)
     return -1;
 }
 
+// The status of a CGI that ends by itself. Its stdout closes a moment before it exits, and
+// the SIGKILL of terminate() must not get ahead of the exit, or the status would say
+// "killed". So this first waits (two seconds at most) until a child is gone, without
+// collecting it; then the CGI is terminated and reaped like the server does it.
+static int exitStatusOf(CgiProcess& cgi)
+{
+    for (int i = 0; i < 200; ++i)
+    {
+        siginfo_t info;
+        std::memset(&info, 0, sizeof(info));
+        if (waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid != 0)
+            break;
+        poll(NULL, 0, 10);   // 10 ms
+    }
+    return reap(cgi.terminate());
+}
+
 static bool exitedWith(int status, int code)
 {
     return status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == code;
@@ -212,15 +229,18 @@ static bool exitedWithError(int status)
     return status != -1 && WIFEXITED(status) && WEXITSTATUS(status) != 0;
 }
 
-// Starts the CGI, runs it to the end, then terminates and reaps it like the server will.
-static CgiRun runCgi(const CgiRequest& request, const std::vector<int>& serverFds = std::vector<int>())
+// Starts the CGI with `body` on its stdin, runs it to the end, then terminates and reaps it
+// like the server will.
+static CgiRun runCgi(const CgiRequest& request, const std::string& body = "",
+                     const std::vector<int>& serverFds = std::vector<int>())
 {
-    CgiRun     run;
-    CgiProcess cgi(request);
+    CgiRun      run;
+    std::string stdinBody = body;   // the CGI takes it over
+    CgiProcess  cgi(request, stdinBody);
     CHECK(cgi.start(serverFds));
     run.finished = runToEnd(cgi);
     run.output = cgi.getOutput();
-    run.status = reap(cgi.terminate());
+    run.status = exitStatusOf(cgi);
     return run;
 }
 
@@ -239,25 +259,44 @@ static CgiRun runCgiLoggingTo(const CgiRequest& request, std::string& errorLog)
 
 static void testScriptRunsInItsDirectory()
 {
-    const CgiRun run = runCgi(makeRequest("hello.py", ""));
+    const CgiRun run = runCgi(makeRequest("hello.py"));
     CHECK(run.finished);
     CHECK(run.output == TEXT_HEADER + "query=name=42\n" + DATA_TEXT);
     CHECK(exitedWith(run.status, 0));
 }
 
+// The owner takes the output over when the CGI is done: it is moved, and ours is empty then.
+static void testTheOutputIsHandedOver()
+{
+    std::string body;
+    CgiProcess  cgi(makeRequest("hello.py"), body);
+    CHECK(cgi.start(std::vector<int>()));
+    CHECK(runToEnd(cgi));
+    const char* const memory = cgi.getOutput().data();
+    std::string       output = "what the string held before";
+    cgi.takeOutput(output);
+    CHECK(output == TEXT_HEADER + "query=name=42\n" + DATA_TEXT);
+    CHECK(output.data() == memory);     // the same memory: nothing was copied
+    CHECK(cgi.getOutput().empty());
+    CHECK(exitedWith(exitStatusOf(cgi), 0));
+}
+
 static void testEmptyBodyIsEofAtOnce()
 {
-    CgiProcess cgi(makeRequest("count.py", ""));
+    std::string body;
+    CgiProcess  cgi(makeRequest("count.py"), body);
     CHECK(cgi.start(std::vector<int>()));
     CHECK(cgi.getStdinFd() == -1);   // closed before any poll(): the CGI reads EOF
     CHECK(runToEnd(cgi));
     CHECK(cgi.getOutput() == TEXT_HEADER + "read 0 bytes");
-    CHECK(exitedWith(reap(cgi.terminate()), 0));
+    CHECK(exitedWith(exitStatusOf(cgi), 0));
 }
 
 static void testBodyEndsWithEof()
 {
-    CgiProcess cgi(makeRequest("count.py", "a=1&b=2"));
+    std::string body = "a=1&b=2";
+    CgiProcess  cgi(makeRequest("count.py"), body);
+    CHECK(body.empty());             // taken over, not copied
     CHECK(cgi.start(std::vector<int>()));
     struct pollfd entry = makePollFd(cgi.getStdinFd(), POLLOUT);
     CHECK(poll(&entry, 1, 1000) == 1);
@@ -265,7 +304,7 @@ static void testBodyEndsWithEof()
     CHECK(cgi.getStdinFd() == -1);   // closed after the last byte: the CGI reads EOF
     CHECK(runToEnd(cgi));
     CHECK(cgi.getOutput() == TEXT_HEADER + "read 7 bytes");
-    CHECK(exitedWith(reap(cgi.terminate()), 0));
+    CHECK(exitedWith(exitStatusOf(cgi), 0));
 }
 
 static void testBigBodyBothWays()
@@ -273,7 +312,7 @@ static void testBigBodyBothWays()
     std::string body(3 * 1024 * 1024, '\0');   // far more than a pipe holds (64 KB)
     for (size_t i = 0; i < body.size(); ++i)
         body[i] = static_cast<char>(i % 251);
-    const CgiRun run = runCgi(makeRequest("echo.py", body));
+    const CgiRun run = runCgi(makeRequest("echo.py"), body);
     CHECK(run.finished);
     CHECK(run.output == "Content-Type: application/octet-stream\r\n\r\n" + body);
     CHECK(exitedWith(run.status, 0));
@@ -281,7 +320,7 @@ static void testBigBodyBothWays()
 
 static void testBodyNotRead()
 {
-    const CgiRun run = runCgi(makeRequest("no_read.py", std::string(1024 * 1024, 'x')));
+    const CgiRun run = runCgi(makeRequest("no_read.py"), std::string(1024 * 1024, 'x'));
     CHECK(run.finished);   // write() failed once the CGI was gone; the output was still read
     CHECK(run.output == TEXT_HEADER + "body not read");
     CHECK(exitedWith(run.status, 0));
@@ -289,7 +328,8 @@ static void testBodyNotRead()
 
 static void testTimeoutAndTerminate()
 {
-    CgiProcess cgi(makeRequest("infinite.py", "a body nobody reads"));
+    std::string body = "a body nobody reads";
+    CgiProcess  cgi(makeRequest("infinite.py"), body);
     CHECK(cgi.start(std::vector<int>()));
     const std::time_t now = std::time(NULL);
     CHECK(!cgi.hasTimedOut(now + 8));
@@ -306,7 +346,8 @@ static void testTimeoutAndTerminate()
 // adds to its output starts the ten seconds again.
 static void testTimeoutCountsFromTheLastActivity()
 {
-    CgiProcess cgi(makeRequest("slow.py", std::string(1024 * 1024, 'x')));   // more than a pipe holds
+    std::string body(1024 * 1024, 'x');   // more than a pipe holds
+    CgiProcess  cgi(makeRequest("slow.py"), body);
     CHECK(cgi.start(std::vector<int>()));
     const std::time_t started = std::time(NULL);
     CHECK(cgi.hasTimedOut(started + 10));
@@ -341,13 +382,13 @@ static void testTooMuchOutput()
 {
     // 100 MB is what the CGI program of the 42 tester answers with: it has to fit.
     const size_t megabyte = 1024 * 1024;
-    const CgiRun fits = runCgi(makeRequest("big_output.py", "100"));
+    const CgiRun fits = runCgi(makeRequest("big_output.py"), "100");
     CHECK(fits.finished);
     CHECK(fits.output.size() == TEXT_HEADER.size() + 100 * megabyte);
     CHECK(fits.output.compare(0, TEXT_HEADER.size(), TEXT_HEADER) == 0);
     CHECK(fits.output.find_first_not_of('x', TEXT_HEADER.size()) == std::string::npos);
 
-    const CgiRun run = runCgi(makeRequest("big_output.py", "129"));
+    const CgiRun run = runCgi(makeRequest("big_output.py"), "129");
     CHECK(run.finished);         // stdout was closed when the output went over 128 MB
     CHECK(run.output.empty());   // answered with 502
     CHECK(run.status != -1);
@@ -355,7 +396,7 @@ static void testTooMuchOutput()
 
 static void testExecveFails()
 {
-    CgiRequest request = makeRequest("hello.py", "");
+    CgiRequest request = makeRequest("hello.py");
     request.interpreter = "/nonexistent/python3";
     std::string errorLog;
     const CgiRun run = runCgiLoggingTo(request, errorLog);
@@ -368,7 +409,7 @@ static void testExecveFails()
 
 static void testChdirFails()
 {
-    CgiRequest request = makeRequest("hello.py", "");
+    CgiRequest request = makeRequest("hello.py");
     request.workingDir = inScriptDir("missing");
     std::string errorLog;
     const CgiRun run = runCgiLoggingTo(request, errorLog);
@@ -394,10 +435,10 @@ static void testServerFdsClosedInChild()
     const std::string socket1 = StringUtils::toString(sockets[1]);
     const std::string pipe0 = StringUtils::toString(pipeFds[0]);
     const std::string pipe1 = StringUtils::toString(pipeFds[1]);
-    CgiRequest request = makeRequest("fds.py", "");
+    CgiRequest request = makeRequest("fds.py");
     request.env.push_back("CHECK_FDS=" + socket0 + "," + pipe0 + "," + pipe1 + "," + socket1);
 
-    const CgiRun run = runCgi(request, serverFds);
+    const CgiRun run = runCgi(request, "", serverFds);
     CHECK(run.output == TEXT_HEADER + socket0 + " closed\n" + pipe0 + " closed\n" + pipe1 + " closed\n"
                         + socket1 + " open\n");
     close(sockets[0]);
@@ -410,17 +451,19 @@ static void testServerFdsClosedInChild()
 // stdin pipe, the first would never read EOF.
 static void testTwoCgisAtOnce()
 {
-    CgiProcess first(makeRequest("count.py", "first body"));
+    std::string firstBody = "first body";
+    std::string secondBody;
+    CgiProcess  first(makeRequest("count.py"), firstBody);
     CHECK(first.start(std::vector<int>()));
     std::vector<int> serverFds;
     serverFds.push_back(first.getStdinFd());
     serverFds.push_back(first.getStdoutFd());
-    CgiProcess second(makeRequest("infinite.py", ""));
+    CgiProcess second(makeRequest("infinite.py"), secondBody);
     CHECK(second.start(serverFds));
 
     CHECK(runToEnd(first));   // while the second one still runs
     CHECK(first.getOutput() == TEXT_HEADER + "read 10 bytes");
-    CHECK(exitedWith(reap(first.terminate()), 0));
+    CHECK(exitedWith(exitStatusOf(first), 0));
     CHECK(reap(second.terminate()) != -1);
 }
 
@@ -445,7 +488,8 @@ static void testSigpipeIsDefaultInChild()
 
 static void testIncompleteRequest()
 {
-    CgiProcess cgi(makeRequest("", ""));   // no script name
+    std::string body;
+    CgiProcess  cgi(makeRequest(""), body);   // no script name
     CHECK(!cgi.start(std::vector<int>()));
     CHECK(cgi.getStdinFd() == -1);
     CHECK(cgi.getStdoutFd() == -1);
@@ -456,7 +500,8 @@ static void testDestructorClosesPipes()
 {
     const size_t before = openFdCount();
     {
-        CgiProcess cgi(makeRequest("infinite.py", "unread"));
+        std::string body = "unread";
+        CgiProcess  cgi(makeRequest("infinite.py"), body);
         CHECK(cgi.start(std::vector<int>()));
         CHECK(openFdCount() == before + 2);   // our ends of stdin and stdout
         reap(cgi.terminate());
@@ -471,6 +516,7 @@ int main()
     const size_t fdsAtStart = openFdCount();
 
     testScriptRunsInItsDirectory();
+    testTheOutputIsHandedOver();
     testEmptyBodyIsEofAtOnce();
     testBodyEndsWithEof();
     testBigBodyBothWays();

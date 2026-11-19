@@ -17,7 +17,9 @@
 class CgiProcess
 {
 public:
-    explicit CgiProcess(const CgiRequest& request);
+    // `body` is what the script reads on its stdin. It is taken over, not copied (it may be
+    // 100 MB): the caller's string is left empty.
+    CgiProcess(const CgiRequest& request, std::string& body);
     ~CgiProcess();                          // closes the pipes that are still open
 
     // pipe + fork + execve; false -> answer 500. serverFds are the other fds of the server
@@ -31,6 +33,7 @@ public:
     bool               hasTimedOut(std::time_t now) const;   // silent for too long
     pid_t              terminate();         // SIGKILL; returns the pid so it can be reaped
     const std::string& getOutput() const;   // empty if the CGI wrote nothing or too much (502)
+    void               takeOutput(std::string& output);   // moves it out: no copy, ours is empty then
 
 private:
     CgiProcess(const CgiProcess& other);             // owns file descriptors: not copyable
@@ -42,6 +45,7 @@ private:
     void closeStdout();
 
     CgiRequest  _request;
+    std::string _body;         // freed as soon as it is written: only the output is kept then
     pid_t       _pid;          // -1 before start() and after terminate()
     int         _stdinFd;      // our end of the CGI's stdin
     int         _stdoutFd;     // our end of the CGI's stdout

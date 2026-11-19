@@ -25,8 +25,11 @@ public:
     void               append(const char* data, size_t length);
     Status             parse();
     void               setBodyLimit(size_t maxBytes);  // 0 = unlimited
-    int                getErrorStatus() const;         // 400, 411, 413, 414, 431, 501 or 505
+    int                getErrorStatus() const;         // 400, 413, 414, 431, 501 or 505
     const HttpRequest& getRequest() const;
+    // Moves the body of the finished request into `body` without copying it (it may be
+    // 100 MB); the request is left without a body. For a CGI, which gets it on its stdin.
+    void               takeBody(std::string& body);
     bool               isIdle() const;                 // no byte of a request has arrived yet
     void               reset();                        // prepare for the next request
 

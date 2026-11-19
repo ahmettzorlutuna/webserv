@@ -367,7 +367,10 @@ static void testHttp10Chunked()
 
 static void testBodyRules()
 {
-    expectRejected("POST /x HTTP/1.1\r\nHost: a\r\n\r\n", 411);
+    // Neither a length nor a coding: a request without a body, also for POST (nginx answers
+    // such a POST like any other; a 411 would hide the 405 of a location without POST).
+    expectDone("POST /x HTTP/1.1\r\nHost: a\r\n\r\n", "Host", "a");
+    expectDone("POST /x HTTP/1.0\r\n\r\n", "", "");
     expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n", 400);
     expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n", 400);
     expectRejected("POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n"
@@ -721,6 +724,56 @@ static void testIsIdle()
     CHECK(single.isIdle());
 }
 
+// A complete request with a body of `size` bytes, in a new parser.
+static void feedBody(RequestParser& parser, size_t size)
+{
+    const std::string request = "POST /cgi HTTP/1.1\r\nHost: a\r\nContent-Length: "
+                              + StringUtils::toString(size) + "\r\n\r\n" + std::string(size, 'b');
+
+    parser.append(request.data(), request.size());
+    CHECK(parser.parse() == RequestParser::HEADERS_DONE);
+    CHECK(parser.parse() == RequestParser::DONE);
+    CHECK(parser.getRequest().getBody().size() == size);
+}
+
+// takeBody() hands the body over without copying it: the string of the caller gets the
+// memory the request used, and the request is left without a body. The rest of the request
+// stays as it was.
+static void testTakeBodyMovesTheBody()
+{
+    RequestParser parser;
+    feedBody(parser, 100000);
+    const char* const memory = parser.getRequest().getBody().data();
+
+    std::string body = "what the string held before";
+    parser.takeBody(body);
+    CHECK(body == std::string(100000, 'b'));
+    CHECK(body.data() == memory);                           // the same memory: no copy
+    CHECK(parser.getRequest().getBody().empty());
+    CHECK(parser.getRequest().getMethod() == "POST");
+    CHECK(parser.getRequest().getPath() == "/cgi");
+    CHECK(parser.getRequest().getHeader("Content-Length") == "100000");
+
+    // The parser goes on with the next request as usual.
+    parser.reset();
+    CHECK(parser.isIdle());
+    feedBody(parser, 3);
+    CHECK(parser.getRequest().getBody() == "bbb");
+}
+
+// reset() gives the memory of a big body back at once. A connection that stays open after
+// an upload must not keep it until it closes.
+static void testResetFreesTheBody()
+{
+    RequestParser parser;
+    feedBody(parser, 100000);
+    CHECK(parser.getRequest().getBody().capacity() >= 100000);
+
+    parser.reset();
+    CHECK(parser.getRequest().getBody().empty());
+    CHECK(parser.getRequest().getBody().capacity() < 1000);
+}
+
 int main()
 {
     testValidRequestLines();
@@ -754,6 +807,8 @@ int main()
     testFailureIsSticky();
     testReset();
     testIsIdle();
+    testTakeBodyMovesTheBody();
+    testResetFreesTheBody();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;
     return g_failures != 0;
 }

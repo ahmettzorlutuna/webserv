@@ -21,7 +21,8 @@ namespace FileUtils
     // A name for a new file in `directory` that is not taken yet, so that nothing is ever
     // overwritten: "photo.png" if it is free, else "photo_1.png", "photo_2.png", ... (the
     // extension stays last). Returns "" when the first `maxAttempts` numbered names are
-    // taken too. Anything counts as taken: a file, a directory...
+    // taken too, or when the directory cannot be read. Anything in the directory counts as
+    // taken: a file, a directory, a link, also one that leads nowhere.
     std::string findFreeName(const std::string& directory, const std::string& name,
                              size_t maxAttempts);
 

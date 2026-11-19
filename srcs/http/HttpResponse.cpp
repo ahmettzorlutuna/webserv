@@ -1,5 +1,6 @@
 #include "http/HttpResponse.hpp"
 
+#include <algorithm>
 #include <cstddef>
 
 #include "http/StatusCodes.hpp"
@@ -64,6 +65,21 @@ void HttpResponse::setBody(const std::string& body, const std::string& contentTy
 {
     _body = body;
     setHeader("Content-Type", contentType);
+}
+
+void HttpResponse::takeBody(std::string& body, const std::string& contentType)
+{
+    _body.swap(body);
+    setHeader("Content-Type", contentType);
+}
+
+void HttpResponse::swap(HttpResponse& other)
+{
+    std::swap(_status, other._status);
+    _headers.swap(other._headers);
+    _body.swap(other._body);
+    std::swap(_keepAlive, other._keepAlive);
+    std::swap(_headOnly, other._headOnly);
 }
 
 void HttpResponse::setKeepAlive(bool keepAlive)

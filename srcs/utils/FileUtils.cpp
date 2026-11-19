@@ -6,12 +6,15 @@
 
 #include <cstring>
 #include <fstream>
-#include <sstream>
+#include <set>
 
 #include "utils/StringUtils.hpp"
 
 namespace
 {
+    // readFile() reads a file in pieces of this size.
+    const size_t READ_PIECE_BYTES = 65536;
+
     // Asks the operating system about `path`. False when it does not exist or cannot be
     // reached; otherwise `info` tells what it is (file, directory, ...).
     bool statPath(const std::string& path, struct stat& info)
@@ -55,7 +58,15 @@ namespace FileUtils
     std::string findFreeName(const std::string& directory, const std::string& name,
                              size_t maxAttempts)
     {
-        if (!exists(joinPath(directory, name)))
+        // The names of the directory are read once and compared as names. Asking the system
+        // about each candidate would follow a link: a link that leads nowhere would look
+        // free, and the file written under its name would appear where the link points to.
+        std::vector<std::string> entries;
+        if (!listDirectory(directory, entries))
+            return "";
+        const std::set<std::string> taken(entries.begin(), entries.end());
+
+        if (taken.find(name) == taken.end())
             return name;
         const std::string extension = getExtension(name);
         const std::string stem = name.substr(0, name.size() - extension.size());
@@ -63,7 +74,7 @@ namespace FileUtils
         for (size_t attempt = 1; attempt <= maxAttempts; ++attempt)
         {
             const std::string candidate = stem + "_" + StringUtils::toString(attempt) + extension;
-            if (!exists(joinPath(directory, candidate)))
+            if (taken.find(candidate) == taken.end())
                 return candidate;
         }
         return "";
@@ -113,16 +124,25 @@ namespace FileUtils
 
     bool readFile(const std::string& path, std::string& content)
     {
+        struct stat info;
+
         // On Linux a directory opens "fine" and then reads as empty: rule it out first.
-        if (!isRegularFile(path))
+        if (!statPath(path, info) || !S_ISREG(info.st_mode))
             return false;
         std::ifstream file(path.c_str(), std::ios::in | std::ios::binary);
         if (!file)
             return false;
-        std::ostringstream buffer;
-        // An empty file sets a failbit on `buffer`, but its text is still the right "".
-        buffer << file.rdbuf();
-        content = buffer.str();
+        // Read piece by piece into one string that has the size of the file from the start,
+        // so that a big file is in memory once. The last piece is shorter than the others: it
+        // ends the stream, and what it brought is still added.
+        std::string data;
+        char        piece[READ_PIECE_BYTES];
+        data.reserve(static_cast<size_t>(info.st_size));
+        while (file.read(piece, sizeof(piece)) || file.gcount() > 0)
+            data.append(piece, static_cast<size_t>(file.gcount()));
+        if (file.bad())
+            return false;                   // the disk failed in the middle
+        content.swap(data);
         return true;
     }
 

@@ -71,14 +71,21 @@ namespace
     }
 
     // Stores `data` under `wantedName` or, when that name is taken, under a free one. The name
-    // it ended up with is added to `saved`. False when no name is free or the write fails.
+    // it ended up with is added to `saved`. False when no name is free or the write fails; a
+    // write that fails halfway (a full disk) leaves no half file behind.
     bool storeFile(const std::string& store, const std::string& wantedName,
                    const std::string& data, std::vector<std::string>& saved)
     {
         const std::string name = FileUtils::findFreeName(store, wantedName, MAX_RENAME_ATTEMPTS);
 
-        if (name.empty() || !FileUtils::writeFile(FileUtils::joinPath(store, name), data))
+        if (name.empty())
             return false;
+        const std::string path = FileUtils::joinPath(store, name);
+        if (!FileUtils::writeFile(path, data))
+        {
+            std::remove(path.c_str());
+            return false;
+        }
         saved.push_back(name);
         return true;
     }
@@ -189,7 +196,8 @@ HttpResponse UploadHandler::handle(const HttpRequest& request, const RouteResult
         return ErrorPages::build(405, NULL);
     if (!FileUtils::isDirectory(store))
         return ErrorPages::build(500, route.location);          // a mistake in the configuration
-    if (!FileUtils::isWritable(store))
+    // Writable to store the file, readable to see which names are taken.
+    if (!FileUtils::isWritable(store) || !FileUtils::isReadable(store))
         return ErrorPages::build(403, route.location);
     if (isMultipart(request))
         return saveForm(request, route);
