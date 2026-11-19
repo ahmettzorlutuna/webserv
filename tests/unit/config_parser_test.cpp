@@ -54,7 +54,7 @@ static void testDefaultConfig()
     CHECK(site.getListens().size() == 1);
     CHECK(site.getListens()[0].host == "0.0.0.0" && site.getListens()[0].port == 8080);
     CHECK(site.getServerNames().size() == 1 && site.getServerNames()[0] == "localhost");
-    CHECK(site.getLocations().size() == 5);
+    CHECK(site.getLocations().size() == 6);
 
     const LocationConfig* root = locationByPath(site, "/");
     CHECK(root != NULL && root->getAllowedMethods().size() == 2);
@@ -70,6 +70,10 @@ static void testDefaultConfig()
     CHECK(uploads->isMethodAllowed("POST") && uploads->isMethodAllowed("DELETE"));
     CHECK(uploads->getUploadStore() == "./www/main/uploads");
     CHECK(uploads->isAutoindexOn());
+
+    const LocationConfig* docs = locationByPath(site, "/docs");
+    CHECK(docs != NULL && docs->isAutoindexOn());
+    CHECK(docs->getRoot() == "./www/main");                         // inherited
 
     const LocationConfig* oldPage = locationByPath(site, "/old-page");
     CHECK(oldPage != NULL && oldPage->getReturnCode() == 301 && oldPage->getReturnTarget() == "/");
