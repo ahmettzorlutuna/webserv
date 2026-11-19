@@ -1,0 +1,3 @@
+This is ./www/subject_root/pouic/toto/pouet.
+The location /kapouet is rooted to ./www/subject_root, so the URL
+/kapouet/pouic/toto/pouet leads to this file (the example of the subject).
