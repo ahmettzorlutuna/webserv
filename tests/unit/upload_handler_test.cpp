@@ -236,13 +236,23 @@ static void testTheLocationOfTheRootHasNoDoubleSlash()
     CHECK(hasHeaderLine(response, "Location: /x.txt"));
 }
 
-static void testAnEmptyBodyIsABadRequest()
+// An empty body is an empty file (the 42 tester posts 0 bytes and wants a 2xx answer).
+static void testAnEmptyBodyIsAnEmptyFile()
 {
     clearStore();
     const LocationConfig location = makeLocation("/uploads", STORE_DIR);
+    const HttpResponse response = upload(location, "/uploads/empty.txt", "");
 
-    CHECK(upload(location, "/uploads/empty.txt", "").getStatus() == 400);
-    CHECK(storeNames().empty());                               // and nothing was created
+    CHECK(response.getStatus() == 201);
+    CHECK(hasHeaderLine(response, "Location: /uploads/empty.txt"));
+    std::string stored = "not read yet";
+    CHECK(FileUtils::readFile(inStore("empty.txt"), stored) && stored.empty());
+
+    // Without a name in the path the empty file gets a generated one, like any other body.
+    const HttpResponse unnamed = upload(location, "/uploads", "");
+    CHECK(unnamed.getStatus() == 201);
+    CHECK(storeNames().size() == 2);
+    clearStore();
 }
 
 static void testLocationsWithoutAUsableStore()
@@ -481,7 +491,7 @@ int main()
     testNamesThatCannotBeUsedAreReplaced();
     testTheNameIsEncodedInTheLocationAndEscapedInThePage();
     testTheLocationOfTheRootHasNoDoubleSlash();
-    testAnEmptyBodyIsABadRequest();
+    testAnEmptyBodyIsAnEmptyFile();
     testLocationsWithoutAUsableStore();
     testAFileFromAForm();
     testSeveralFilesAndFields();

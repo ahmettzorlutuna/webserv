@@ -86,7 +86,10 @@ CgiRequest CgiEnvironment::build(const HttpRequest& request, const RouteResult& 
     addVariable(env, "REQUEST_METHOD", request.getMethod());
     addVariable(env, "SCRIPT_NAME", request.getPath());
     addVariable(env, "SCRIPT_FILENAME", cgi.scriptName);       // the script runs in workingDir
-    addVariable(env, "PATH_INFO", "");                         // extra path after the script: not supported
+    // The whole path of the request, not only what follows the script, and the target as the
+    // client sent it: the CGI program of the 42 tester refuses a request without them.
+    addVariable(env, "PATH_INFO", request.getPath());
+    addVariable(env, "REQUEST_URI", request.getUri());
     addVariable(env, "QUERY_STRING", request.getQuery());
     addVariable(env, "REDIRECT_STATUS", "200");                // php-cgi refuses to run without it
     if (!cgi.body.empty())

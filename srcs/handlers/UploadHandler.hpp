@@ -17,9 +17,9 @@ public:
     virtual HttpResponse handle(const HttpRequest& request, const RouteResult& route) const;
 
 private:
-    // The whole body is one file. Its name is the part of the request path after the path of
-    // the location ("/uploads/notes.txt" -> "notes.txt"); a generated name is used when the
-    // path names no file or the name is not usable.
+    // The whole body is one file, an empty body an empty file. Its name is the part of the
+    // request path after the path of the location ("/uploads/notes.txt" -> "notes.txt"); a
+    // generated name is used when the path names no file or the name is not usable.
     HttpResponse saveRawBody(const HttpRequest& request, const RouteResult& route) const;
 
     // A multipart/form-data body (a browser form, `curl -F`): every part that has a file name

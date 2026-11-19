@@ -12,7 +12,7 @@ namespace ErrorPages
     // when there is none or the file cannot be read, the built-in nginx-style page. The
     // status of the response is always `status`. `location` may be NULL when the error
     // happens before a location was found (for example a 400 from the parser). A 405 also
-    // gets an Allow header with the methods of the location (HEAD comes with GET).
+    // gets an Allow header with the methods of the location.
     HttpResponse build(int status, const LocationConfig* location);
 }
 

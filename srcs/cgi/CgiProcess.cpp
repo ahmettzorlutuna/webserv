@@ -12,10 +12,13 @@
 
 #include "utils/Logger.hpp"
 
-// A CGI running longer than this is killed and answered with 504.
+// A CGI that reads nothing of its body and writes no output for this long is killed and
+// answered with 504. Like nginx's fastcgi_read_timeout it is the time between two reads or
+// writes, not the time of the whole run: a script that is busy with a big body is not stopped.
 const std::time_t CGI_TIMEOUT_SECONDS = 10;
-// The output is kept in memory: a CGI writing more than this is answered with 502.
-const size_t CGI_OUTPUT_LIMIT = 10 * 1024 * 1024;
+// The output is kept in memory: a CGI writing more than this is answered with 502. The CGI
+// program of the 42 tester sends a body of 100 MB back, so the limit has to be above that.
+const size_t CGI_OUTPUT_LIMIT = 128 * 1024 * 1024;
 // One read() of the output reads at most this many bytes.
 const size_t CGI_READ_BUFFER_SIZE = 65536;
 
@@ -93,7 +96,7 @@ CgiProcess::CgiProcess(const CgiRequest& request)
       _stdoutFd(-1),
       _bodyOffset(0),
       _output(),
-      _startTime(std::time(NULL))
+      _lastActivity(std::time(NULL))
 {
 }
 
@@ -137,7 +140,7 @@ bool CgiProcess::start(const std::vector<int>& serverFds)
     _pid = pid;
     _stdinFd = toChild[1];
     _stdoutFd = fromChild[0];
-    _startTime = std::time(NULL);
+    _lastActivity = std::time(NULL);
     if (_request.body.empty())
         closeStdin();   // nothing to send: the CGI reads EOF at once
     return true;
@@ -186,6 +189,7 @@ void CgiProcess::writeOnce()
         return;
     }
     _bodyOffset += static_cast<size_t>(written);
+    _lastActivity = std::time(NULL);
     if (_bodyOffset == _request.body.size())
         closeStdin();   // EOF tells the CGI that the body is complete
 }
@@ -209,6 +213,7 @@ void CgiProcess::readOnce()
         return;
     }
     _output.append(buffer, static_cast<size_t>(received));
+    _lastActivity = std::time(NULL);
 }
 
 bool CgiProcess::isFinished() const
@@ -218,7 +223,7 @@ bool CgiProcess::isFinished() const
 
 bool CgiProcess::hasTimedOut(std::time_t now) const
 {
-    return now - _startTime >= CGI_TIMEOUT_SECONDS;
+    return now - _lastActivity >= CGI_TIMEOUT_SECONDS;
 }
 
 // SIGKILL changes nothing for a CGI that already exited. Its pid stays reserved until the

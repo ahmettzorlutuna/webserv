@@ -94,10 +94,36 @@ static void testTheFixedVariablesOfAGet()
     CHECK(envValue(cgi, "REQUEST_METHOD") == "GET");
     CHECK(envValue(cgi, "SCRIPT_NAME") == "/cgi-bin/hello.py");
     CHECK(envValue(cgi, "SCRIPT_FILENAME") == "hello.py");
-    CHECK(envValue(cgi, "PATH_INFO") == "");
+    CHECK(envValue(cgi, "PATH_INFO") == "/cgi-bin/hello.py");      // the whole path
+    CHECK(envValue(cgi, "REQUEST_URI") == "/cgi-bin/hello.py?name=ali&x=%20y");
     CHECK(envValue(cgi, "QUERY_STRING") == "name=ali&x=%20y");     // exactly as sent
     CHECK(envValue(cgi, "REDIRECT_STATUS") == "200");
     CHECK(envCount(cgi, "REQUEST_METHOD") == 1);
+}
+
+// PATH_INFO is the path the server understood (escapes decoded), REQUEST_URI is the target
+// as the client wrote it. The CGI program of the 42 tester builds the path from REQUEST_URI
+// and refuses the request when PATH_INFO is empty or another path.
+static void testThePathAndTheTargetOfTheRequest()
+{
+    HttpRequest request = makeRequest("POST", "/directory/my script.bla", "a=1");
+    request.setUri("/directory/my%20script.bla?a=1");
+    const CgiRequest cgi = build(request, NULL, "YoupiBanane/my script.bla");
+
+    CHECK(envValue(cgi, "PATH_INFO") == "/directory/my script.bla");
+    CHECK(envValue(cgi, "REQUEST_URI") == "/directory/my%20script.bla?a=1");
+    CHECK(envValue(cgi, "SCRIPT_NAME") == "/directory/my script.bla");
+    CHECK(envValue(cgi, "QUERY_STRING") == "a=1");
+    CHECK(envCount(cgi, "PATH_INFO") == 1);
+    CHECK(envCount(cgi, "REQUEST_URI") == 1);
+
+    // A header cannot pose as one of them: it only arrives under its HTTP_ name.
+    request.setHeader("Path-Info", "/etc/passwd");
+    request.setHeader("Request-Uri", "/other");
+    const CgiRequest withHeaders = build(request, NULL, "YoupiBanane/my script.bla");
+    CHECK(envValue(withHeaders, "PATH_INFO") == "/directory/my script.bla");
+    CHECK(envValue(withHeaders, "REQUEST_URI") == "/directory/my%20script.bla?a=1");
+    CHECK(envValue(withHeaders, "HTTP_PATH_INFO") == "/etc/passwd");
 }
 
 static void testTheScriptIsRunFromItsOwnDirectory()
@@ -243,6 +269,7 @@ static void testVariablesAreNeverDuplicated()
 int main()
 {
     testTheFixedVariablesOfAGet();
+    testThePathAndTheTargetOfTheRequest();
     testTheScriptIsRunFromItsOwnDirectory();
     testAGetHasNoBodyVariables();
     testAPostBodyGoesToStdinAndItsLengthToTheEnvironment();

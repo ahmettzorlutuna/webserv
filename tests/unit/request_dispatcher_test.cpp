@@ -133,7 +133,7 @@ static void testMakeErrorUsesErrorPages()
 
     const HttpResponse notAllowed = dispatcher.makeError(405, &location);
     CHECK(notAllowed.getStatus() == 405);
-    CHECK(notAllowed.serialize().find("\r\nAllow: GET, HEAD\r\n") != std::string::npos);
+    CHECK(notAllowed.serialize().find("\r\nAllow: GET\r\n") != std::string::npos);
     CHECK(notAllowed.getBody() == ErrorPages::build(405, &location).getBody());
 }
 
@@ -155,7 +155,7 @@ static void testGetServesTheStaticSite()
 
 static void testHeadIsAGetWithoutBody()
 {
-    const LocationConfig location = siteAllowing("GET");   // GET brings HEAD with it
+    const LocationConfig location = siteAllowing("GET", "HEAD");
 
     const DispatchResult file = dispatchTo(location, "HEAD", "/hello.txt", inRoot("hello.txt"));
     CHECK(file.response.getStatus() == 200);
@@ -175,13 +175,40 @@ static void testHeadIsAGetWithoutBody()
     CHECK(refused.response.isHeadOnly());
 }
 
+// HEAD is a method like the others: a location that lists only GET refuses it (nginx would
+// answer it; the 42 tester asks for this 405), and a location may list HEAD without GET.
+static void testHeadHasToBeListed()
+{
+    const LocationConfig getOnly = siteAllowing("GET");
+    const DispatchResult refused = dispatchTo(getOnly, "HEAD", "/hello.txt", inRoot("hello.txt"));
+    CHECK(refused.response.getStatus() == 405);
+    CHECK(refused.response.isHeadOnly());
+    CHECK(hasHeaderLine(refused.response, "Allow: GET"));
+    CHECK(dispatchTo(getOnly, "GET", "/hello.txt", inRoot("hello.txt")).response.getStatus() == 200);
+
+    const LocationConfig headOnly = siteAllowing("HEAD");
+    CHECK(dispatchTo(headOnly, "HEAD", "/hello.txt", inRoot("hello.txt")).response.getStatus() == 200);
+    const DispatchResult get = dispatchTo(headOnly, "GET", "/hello.txt", inRoot("hello.txt"));
+    CHECK(get.response.getStatus() == 405);
+    CHECK(hasHeaderLine(get.response, "Allow: HEAD"));
+
+    // Without allow_methods a location is read-only: GET and HEAD, nothing else.
+    LocationConfig defaults;
+    defaults.setRoot(ROOT_DIR);
+    CHECK(dispatchTo(defaults, "GET", "/hello.txt", inRoot("hello.txt")).response.getStatus() == 200);
+    CHECK(dispatchTo(defaults, "HEAD", "/hello.txt", inRoot("hello.txt")).response.getStatus() == 200);
+    const DispatchResult post = dispatchTo(defaults, "POST", "/hello.txt", inRoot("hello.txt"));
+    CHECK(post.response.getStatus() == 405);
+    CHECK(hasHeaderLine(post.response, "Allow: GET, HEAD"));
+}
+
 static void testMethodsThatAreNotAllowed()
 {
     const LocationConfig location = siteAllowing("GET");
 
     const DispatchResult post = dispatchTo(location, "POST", "/hello.txt", inRoot("hello.txt"));
     CHECK(post.response.getStatus() == 405);
-    CHECK(hasHeaderLine(post.response, "Allow: GET, HEAD"));
+    CHECK(hasHeaderLine(post.response, "Allow: GET"));
     CHECK(!post.startCgi);
 
     CHECK(dispatchTo(location, "DELETE", "/hello.txt", inRoot("hello.txt")).response.getStatus()
@@ -250,9 +277,7 @@ static void testOnlyPostReachesTheUploadHandler()
     clearUploads();
     const LocationConfig location = uploadSite();
 
-    // HEAD and GET are answered from the store as files; nothing is created by them.
-    CHECK(dispatchTo(location, "HEAD", "/up/new.txt", inRoot("uploads/new.txt"))
-              .response.getStatus() == 404);
+    // GET is answered from the store as a file; nothing is created by it.
     CHECK(dispatchTo(location, "GET", "/up/new.txt", inRoot("uploads/new.txt"))
               .response.getStatus() == 404);
     // A POST that the location does not allow never gets to the handler.
@@ -287,7 +312,7 @@ static void testDeleteNeedsThePermissionOfTheLocation()
         dispatchTo(location, "DELETE", "/hello.txt", inRoot("hello.txt"));
 
     CHECK(refused.response.getStatus() == 405);
-    CHECK(hasHeaderLine(refused.response, "Allow: GET, HEAD, POST"));
+    CHECK(hasHeaderLine(refused.response, "Allow: GET, POST"));
     CHECK(FileUtils::exists(inRoot("hello.txt")));                       // nothing was removed
 }
 
@@ -380,8 +405,12 @@ static void testAScriptIsHandedToTheCore()
     CHECK(post.cgi.body == "a=1");
     CHECK(hasEnv(post.cgi, "CONTENT_LENGTH=3"));
 
-    // HEAD runs the script too; the core removes the body of its answer.
-    CHECK(dispatchCgi(location, "HEAD", "/cgi/hello.py", inRoot("cgi/hello.py")).startCgi);
+    // HEAD runs the script too, where it is allowed; the core removes the body of its answer.
+    CHECK(dispatchCgi(cgiLocation("GET", "HEAD"), "HEAD", "/cgi/hello.py", inRoot("cgi/hello.py"))
+              .startCgi);
+    const DispatchResult head = dispatchCgi(location, "HEAD", "/cgi/hello.py", inRoot("cgi/hello.py"));
+    CHECK(!head.startCgi);
+    CHECK(head.response.getStatus() == 405);
 }
 
 static void testTheInterpreterDependsOnTheExtension()
@@ -409,13 +438,39 @@ static void testOtherFilesAreStillServedAsFiles()
     CHECK(!dispatchCgi(location, "GET", "/docs", inRoot("docs")).startCgi);
 }
 
+// The program is asked even for a script that does not exist: it may answer for any path,
+// like the CGI program of the 42 tester, which is posted to "youpla.bla" and has no such
+// file. What the program says then decides (see the fromCgiOutput() test below).
+static void testAMissingScriptIsStillHandedToItsProgram()
+{
+    const LocationConfig location = cgiLocation("GET", "POST");
+
+    const DispatchResult missing =
+        dispatchCgi(location, "POST", "/cgi/no.py?x=1", inRoot("cgi/no.py"), "body");
+    CHECK(missing.startCgi);
+    CHECK(missing.cgi.interpreter == "/usr/bin/python3");
+    CHECK(missing.cgi.scriptName == "no.py");
+    CHECK(missing.cgi.workingDir == inRoot("cgi"));
+    CHECK(missing.cgi.body == "body");
+    CHECK(hasEnv(missing.cgi, "PATH_INFO=/cgi/no.py"));
+    CHECK(hasEnv(missing.cgi, "REQUEST_URI=/cgi/no.py?x=1"));
+
+    // The program runs in the directory of the script: without that directory nothing can
+    // run, so the answer is known at once.
+    const DispatchResult noDirectory =
+        dispatchCgi(location, "GET", "/cgi/nowhere/no.py", inRoot("cgi/nowhere/no.py"));
+    CHECK(!noDirectory.startCgi);
+    CHECK(noDirectory.response.getStatus() == 404);
+    // A file is no directory either.
+    const DispatchResult underAFile =
+        dispatchCgi(location, "GET", "/hello.txt/no.py", inRoot("hello.txt/no.py"));
+    CHECK(!underAFile.startCgi);
+    CHECK(underAFile.response.getStatus() == 404);
+}
+
 static void testAScriptThatCannotRunIsAnError()
 {
     const LocationConfig location = cgiLocation("GET");
-
-    const DispatchResult missing = dispatchCgi(location, "GET", "/cgi/no.py", inRoot("cgi/no.py"));
-    CHECK(!missing.startCgi);
-    CHECK(missing.response.getStatus() == 404);
 
     // A directory that happens to be called "folder.py" is not a script.
     const DispatchResult folder =
@@ -448,19 +503,44 @@ static void testRedirectsAndMethodRulesComeBeforeTheScript()
 static void testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer()
 {
     const RequestDispatcher dispatcher;
+    const RouteResult script = makeRoute(NULL, inRoot("cgi/hello.py"));
 
     const HttpResponse good =
-        dispatcher.fromCgiOutput("Status: 201 Created\nContent-Type: text/plain\n\nmade\n", NULL);
+        dispatcher.fromCgiOutput("Status: 201 Created\nContent-Type: text/plain\n\nmade\n", script);
     CHECK(good.getStatus() == 201);
     CHECK(good.getBody() == "made\n");
     CHECK(hasHeaderLine(good, "Content-Type: text/plain"));
 
     // Output that is no answer (a crashed or silent script) is a 502 with our own page.
-    const HttpResponse silent = dispatcher.fromCgiOutput("", NULL);
+    const HttpResponse silent = dispatcher.fromCgiOutput("", script);
     CHECK(silent.getStatus() == 502);
     CHECK(silent.getBody() == ErrorPages::build(502, NULL).getBody());
-    CHECK(dispatcher.fromCgiOutput("Traceback (most recent call last):\n  boom\n", NULL)
+    CHECK(dispatcher.fromCgiOutput("Traceback (most recent call last):\n  boom\n", script)
               .getStatus() == 502);                  // a Python error: no header block
+}
+
+// The program was run for a script that does not exist. An answer of the program is the
+// answer; without one the script was simply not found (python3 prints "can't open file" on
+// its stderr and nothing on its stdout).
+static void testFromCgiOutputForAScriptThatDoesNotExist()
+{
+    const RequestDispatcher dispatcher;
+    LocationConfig location = cgiLocation("GET");
+    FileUtils::writeFile(inRoot("hello.txt"), "hello\n");
+    location.setErrorPage(404, "/hello.txt");                   // any file shows which page it is
+    const RouteResult missing = makeRoute(&location, inRoot("cgi/no.py"));
+
+    const HttpResponse answered =
+        dispatcher.fromCgiOutput("Status: 200 OK\r\nContent-Type: text/html\r\n\r\nUPPER", missing);
+    CHECK(answered.getStatus() == 200);
+    CHECK(answered.getBody() == "UPPER");
+
+    const HttpResponse silent = dispatcher.fromCgiOutput("", missing);
+    CHECK(silent.getStatus() == 404);
+    CHECK(silent.getBody() == "hello\n");                       // the error_page of the location
+    CHECK(dispatcher.fromCgiOutput("no header block", missing).getStatus() == 404);
+    CHECK(dispatcher.fromCgiOutput("", makeRoute(NULL, inRoot("cgi/no.py"))).getBody()
+          == ErrorPages::build(404, NULL).getBody());
 }
 
 int main()
@@ -469,12 +549,15 @@ int main()
     testAScriptIsHandedToTheCore();
     testTheInterpreterDependsOnTheExtension();
     testOtherFilesAreStillServedAsFiles();
+    testAMissingScriptIsStillHandedToItsProgram();
     testAScriptThatCannotRunIsAnError();
     testRedirectsAndMethodRulesComeBeforeTheScript();
     testFromCgiOutputTurnsTheScriptOutputIntoAnAnswer();
+    testFromCgiOutputForAScriptThatDoesNotExist();
     testMakeErrorUsesErrorPages();
     testGetServesTheStaticSite();
     testHeadIsAGetWithoutBody();
+    testHeadHasToBeListed();
     testMethodsThatAreNotAllowed();
     testPostStoresAnUpload();
     testPostWithoutAnUploadStoreIsRefused();

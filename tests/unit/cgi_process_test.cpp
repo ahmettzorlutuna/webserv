@@ -62,12 +62,26 @@ static const Script SCRIPTS[] = {
     {"infinite.py",
      "while True:\n"
      "    pass\n"},
-    // 11 MB, over the limit. Its BrokenPipeError goes to /dev/null, not to the test output.
+    // Slow, but not silent: waits a second before it reads its body, another one before it
+    // answers, and then never ends.
+    {"slow.py",
+     "import sys, time\n"
+     "time.sleep(1)\n"
+     "sys.stdin.buffer.read()\n"
+     "time.sleep(1)\n"
+     "sys.stdout.write('Content-Type: text/plain\\r\\n\\r\\nstill here')\n"
+     "sys.stdout.flush()\n"
+     "while True:\n"
+     "    time.sleep(1)\n"},
+    // Writes as many megabytes as its body says. Over the limit its BrokenPipeError goes to
+    // /dev/null, not to the test output.
     {"big_output.py",
      "import os, sys\n"
      "os.dup2(os.open(os.devnull, os.O_WRONLY), 2)\n"
-     "sys.stdout.write('Content-Type: text/plain\\r\\n\\r\\n')\n"
-     "sys.stdout.write('x' * (11 * 1024 * 1024))\n"},
+     "megabytes = int(sys.stdin.read())\n"
+     "sys.stdout.buffer.write(b'Content-Type: text/plain\\r\\n\\r\\n')\n"
+     "for _ in range(megabytes):\n"
+     "    sys.stdout.buffer.write(b'x' * (1024 * 1024))\n"},
     // Tells which of the fds in CHECK_FDS it has.
     {"fds.py",
      "import os, sys\n"
@@ -288,10 +302,53 @@ static void testTimeoutAndTerminate()
     CHECK(status != -1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
 }
 
+// The limit is on silence, not on the whole run: every byte the CGI takes from its body or
+// adds to its output starts the ten seconds again.
+static void testTimeoutCountsFromTheLastActivity()
+{
+    CgiProcess cgi(makeRequest("slow.py", std::string(1024 * 1024, 'x')));   // more than a pipe holds
+    CHECK(cgi.start(std::vector<int>()));
+    const std::time_t started = std::time(NULL);
+    CHECK(cgi.hasTimedOut(started + 10));
+
+    // The CGI reads its body a second after the start: the writes that follow count.
+    while (cgi.getStdinFd() != -1)
+    {
+        struct pollfd entry = makePollFd(cgi.getStdinFd(), POLLOUT);
+        if (poll(&entry, 1, 5000) != 1)
+            break;
+        cgi.writeOnce();
+    }
+    CHECK(cgi.getStdinFd() == -1);
+    const std::time_t bodyWritten = std::time(NULL);
+    CHECK(bodyWritten > started);
+    CHECK(!cgi.hasTimedOut(started + 10));
+    CHECK(cgi.hasTimedOut(bodyWritten + 10));
+
+    // Its output comes another second later: the read counts too.
+    struct pollfd entry = makePollFd(cgi.getStdoutFd(), POLLIN);
+    CHECK(poll(&entry, 1, 5000) == 1);
+    cgi.readOnce();
+    CHECK(cgi.getOutput() == TEXT_HEADER + "still here");
+    CHECK(!cgi.hasTimedOut(bodyWritten + 10));
+    CHECK(cgi.hasTimedOut(std::time(NULL) + 10));   // silent from now on: stopped after the limit
+    CHECK(!cgi.isFinished());
+    const int status = reap(cgi.terminate());
+    CHECK(status != -1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+}
+
 static void testTooMuchOutput()
 {
-    const CgiRun run = runCgi(makeRequest("big_output.py", ""));
-    CHECK(run.finished);         // stdout was closed when the output went over 10 MB
+    // 100 MB is what the CGI program of the 42 tester answers with: it has to fit.
+    const size_t megabyte = 1024 * 1024;
+    const CgiRun fits = runCgi(makeRequest("big_output.py", "100"));
+    CHECK(fits.finished);
+    CHECK(fits.output.size() == TEXT_HEADER.size() + 100 * megabyte);
+    CHECK(fits.output.compare(0, TEXT_HEADER.size(), TEXT_HEADER) == 0);
+    CHECK(fits.output.find_first_not_of('x', TEXT_HEADER.size()) == std::string::npos);
+
+    const CgiRun run = runCgi(makeRequest("big_output.py", "129"));
+    CHECK(run.finished);         // stdout was closed when the output went over 128 MB
     CHECK(run.output.empty());   // answered with 502
     CHECK(run.status != -1);
 }
@@ -419,6 +476,7 @@ int main()
     testBigBodyBothWays();
     testBodyNotRead();
     testTimeoutAndTerminate();
+    testTimeoutCountsFromTheLastActivity();
     testTooMuchOutput();
     testExecveFails();
     testChdirFails();

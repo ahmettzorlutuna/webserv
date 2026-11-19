@@ -28,7 +28,7 @@ public:
     void               writeOnce();         // one write() of the body; closes stdin when done
     void               readOnce();          // one read() of the output; EOF closes stdout
     bool               isFinished() const;  // the whole output has been read
-    bool               hasTimedOut(std::time_t now) const;
+    bool               hasTimedOut(std::time_t now) const;   // silent for too long
     pid_t              terminate();         // SIGKILL; returns the pid so it can be reaped
     const std::string& getOutput() const;   // empty if the CGI wrote nothing or too much (502)
 
@@ -47,7 +47,7 @@ private:
     int         _stdoutFd;     // our end of the CGI's stdout
     size_t      _bodyOffset;   // bytes of the body already written
     std::string _output;
-    std::time_t _startTime;
+    std::time_t _lastActivity; // the start, then the last successful read or write
 };
 
 #endif

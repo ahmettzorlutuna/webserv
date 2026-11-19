@@ -57,7 +57,8 @@ static void testDefaultConfig()
     CHECK(site.getLocations().size() == 5);
 
     const LocationConfig* root = locationByPath(site, "/");
-    CHECK(root != NULL && root->getAllowedMethods().size() == 1 && root->isMethodAllowed("GET"));
+    CHECK(root != NULL && root->getAllowedMethods().size() == 2);
+    CHECK(root->isMethodAllowed("GET") && root->isMethodAllowed("HEAD") && !root->isMethodAllowed("POST"));
 
     const LocationConfig* uploads = locationByPath(site, "/uploads");
     CHECK(uploads != NULL);
@@ -75,6 +76,10 @@ static void testDefaultConfig()
 
     const LocationConfig* kapouet = locationByPath(site, "/kapouet");
     CHECK(kapouet != NULL && kapouet->getAlias() == "./www/subject_root");
+    // No allow_methods: the location is read-only, GET and HEAD.
+    CHECK(kapouet->getAllowedMethods().size() == 2);
+    CHECK(kapouet->isMethodAllowed("GET") && kapouet->isMethodAllowed("HEAD"));
+    CHECK(!kapouet->isMethodAllowed("POST") && !kapouet->isMethodAllowed("DELETE"));
 
     const LocationConfig* cgi = locationByPath(site, "/cgi-bin");
     CHECK(cgi != NULL && cgi->getCgiInterpreter(".py") == "/usr/bin/python3");
@@ -125,6 +130,37 @@ static void testInheritanceOrder()
 
     const LocationConfig* implicitRoot = locationByPath(server, "/");
     CHECK(implicitRoot != NULL && implicitRoot->getRoot() == "./late_root" && !implicitRoot->isAutoindexOn());
+}
+
+// allow_methods names every method that is answered: GET alone does not bring HEAD with it.
+static void testAllowMethodsIsExact()
+{
+    writeFile("obj/methods_test.conf",
+              "server {\n"
+              "    listen 9090;\n"
+              "    allow_methods GET;\n"
+              "    location /both {\n"
+              "        allow_methods HEAD GET;\n"
+              "    }\n"
+              "    location /post {\n"
+              "        allow_methods POST;\n"
+              "    }\n"
+              "}\n");
+    ConfigParser                    parser("obj/methods_test.conf");
+    const std::vector<ServerConfig> servers = parser.parse();
+    CHECK(servers.size() == 1);
+
+    const LocationConfig* inherited = locationByPath(servers[0], "/");
+    CHECK(inherited != NULL && inherited->getAllowedMethods().size() == 1);
+    CHECK(inherited->isMethodAllowed("GET") && !inherited->isMethodAllowed("HEAD"));
+
+    const LocationConfig* both = locationByPath(servers[0], "/both");
+    CHECK(both != NULL && both->isMethodAllowed("GET") && both->isMethodAllowed("HEAD"));
+    CHECK(!both->isMethodAllowed("POST"));
+
+    const LocationConfig* post = locationByPath(servers[0], "/post");
+    CHECK(post != NULL && post->isMethodAllowed("POST"));
+    CHECK(!post->isMethodAllowed("GET") && !post->isMethodAllowed("HEAD"));
 }
 
 // Broken input must end with ConfigParser::Error, never with a crash.
@@ -187,6 +223,7 @@ int main()
 {
     testDefaultConfig();
     testInheritanceOrder();
+    testAllowMethodsIsExact();
     testRobustness();
     testBadConfigs();
     std::cout << (g_failures == 0 ? "OK" : "FAILED") << std::endl;

@@ -236,6 +236,7 @@ static HttpResponse getDirectory(const std::string& uri, const std::string& deco
     location.setIndexFiles(indexFiles);
     location.setAutoindex(autoindex);
     location.setErrorPage(403, "/errors/403.html");
+    location.setErrorPage(404, "/errors/404.html");
     request.setPath(decodedPath);
     return handler.handle(request, makeRoute(location, fsPath));
 }
@@ -276,16 +277,21 @@ static void testDirectoryServesItsIndexFile()
     CHECK(getDirectory("/both/", "/both/", inRoot("both/")).getBody() == "<h1>html wins</h1>");
 }
 
-static void testDirectoryWithoutIndexFileIs403()
+// No index file and no listing: the directory has nothing to show, which is a 404 (the 42
+// tester asks for it; nginx would say 403).
+static void testDirectoryWithoutIndexFileIs404()
 {
     HttpResponse plain = getDirectory("/plain/", "/plain/", inRoot("plain/"));
 
-    CHECK(plain.getStatus() == 403);
-    CHECK(plain.getBody() == "<h1>Custom 403</h1>\n");
+    CHECK(plain.getStatus() == 404);
+    CHECK(plain.getBody() == "<h1>Custom 404</h1>\n");
+    // Without the final slash the redirect still comes first.
+    CHECK(getDirectory("/plain", "/plain", inRoot("plain")).getStatus() == 301);
 
     // "index.html" exists, but it is a directory, not a file.
-    CHECK(getDirectory("/index_dir/", "/index_dir/", inRoot("index_dir/")).getStatus() == 403);
+    CHECK(getDirectory("/index_dir/", "/index_dir/", inRoot("index_dir/")).getStatus() == 404);
 
+    // An index file that exists but cannot be read is still forbidden, like any other file.
     if (geteuid() != 0)                                             // root can read everything
     {
         HttpResponse locked = getDirectory("/locked/", "/locked/", inRoot("locked/"));
@@ -363,8 +369,8 @@ static void testListingEdgeCases()
 
     // An index file wins over the listing.
     CHECK(getDirectory("/docs/", "/docs/", inRoot("docs/"), true).getBody() == "<h1>docs</h1>");
-    // Without autoindex the same directory stays forbidden.
-    CHECK(getDirectory("/listing/", "/listing/", inRoot("listing/"), false).getStatus() == 403);
+    // Without autoindex the same directory has nothing to show.
+    CHECK(getDirectory("/listing/", "/listing/", inRoot("listing/"), false).getStatus() == 404);
 
     if (geteuid() != 0)                                             // root can open everything
         CHECK(getDirectory("/noaccess/", "/noaccess/", inRoot("noaccess/"), true).getStatus()
@@ -391,7 +397,7 @@ int main()
     testUnreadableFileGives403();
     testDirectoryWithoutSlashRedirects();
     testDirectoryServesItsIndexFile();
-    testDirectoryWithoutIndexFileIs403();
+    testDirectoryWithoutIndexFileIs404();
     testListingShowsTheEntries();
     testListingProtectsTheNames();
     testListingEdgeCases();

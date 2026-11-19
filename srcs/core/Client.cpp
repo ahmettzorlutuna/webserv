@@ -95,8 +95,8 @@ void Client::writeOnce()
 
 void Client::handleTimeout()
 {
-    // The script ran too long: it is killed and the answer is 504, like nginx when its
-    // upstream does not answer in time.
+    // The script was silent for too long: it is killed and the answer is 504, like nginx
+    // when its upstream does not answer in time.
     if (_state == CGI)
     {
         Logger::error("CGI timed out, client: " + _info.remoteAddress);
@@ -165,13 +165,13 @@ bool Client::isCgiDone() const
     return _cgi != NULL && _cgi->isFinished();
 }
 
-// The output becomes the response, or a 502 when it is no valid CGI answer: an empty output
-// too (a script that crashed, or one that wrote too much).
+// The output becomes the response, or an error when it is no valid CGI answer: an empty
+// output too (a script that crashed, one that wrote too much, or one that does not exist).
 void Client::finishCgi()
 {
     if (!isCgiDone())
         return;
-    const HttpResponse response = _dispatcher.fromCgiOutput(_cgi->getOutput(), _route.location);
+    const HttpResponse response = _dispatcher.fromCgiOutput(_cgi->getOutput(), _route);
     stopCgi();
     queueResponse(response, _parser.getRequest().isKeepAlive());
 }

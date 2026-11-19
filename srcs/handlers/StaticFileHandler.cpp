@@ -92,7 +92,9 @@ HttpResponse StaticFileHandler::serveDirectory(const HttpRequest& request,
     }
     if (route.location->isAutoindexOn())
         return serveListing(request, route);
-    return ErrorPages::build(403, route.location);
+    // No index file and no listing: there is nothing to show. (nginx answers 403 here; the
+    // 42 tester asks for 404.)
+    return ErrorPages::build(404, route.location);
 }
 
 HttpResponse StaticFileHandler::serveListing(const HttpRequest& request,
@@ -132,7 +134,6 @@ HttpResponse StaticFileHandler::handle(const HttpRequest& request, const RouteRe
         return ErrorPages::build(500, NULL);
     if (!FileUtils::exists(route.fsPath))
         return ErrorPages::build(404, route.location);
-    // TODO(phase 2, http): HEAD.
     if (FileUtils::isDirectory(route.fsPath))
         return serveDirectory(request, route);
     return serveFile(route.fsPath, route.location);
