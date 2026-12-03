@@ -53,12 +53,19 @@ round() {       # round <clients> <seconds>
     availability=$(grep -E "^Availability:|\"availability\"" "$SITE/siege.log" | grep -oE "[0-9]+\.[0-9]+" | head -1)
     transactions=$(grep -E "^Transactions:|\"transactions\"" "$SITE/siege.log" | grep -oE "[0-9]+" | head -1)
     failures=$(grep -E "^Failed transactions:|\"failed_transactions\"" "$SITE/siege.log" | grep -oE "[0-9]+" | head -1)
+    successes=$(grep -E "^Successful transactions:|\"successful_transactions\"" "$SITE/siege.log" | grep -oE "[0-9]+" | head -1)
     sleep 1
     now=$(memory)
     echo "$1 clients, $2 s: availability ${availability:-?} %, ${transactions:-?} transactions, ${failures:-?} failed; afterwards $now kB, $(open_fds) open fds"
     if [ -z "$availability" ] || ! awk "BEGIN { exit !($availability >= 99.5) }"; then
         echo "FAIL  availability is below 99.5 %"
         tail -15 "$SITE/siege.log"
+        failed=1
+    fi
+    # siege calls a 404 "available" too: the answers themselves have to be successes. (Its two
+    # counters may differ by the one request that was on its way when the time was up.)
+    if ! awk "BEGIN { exit !(${successes:-0} >= ${transactions:-1} * 0.995) }"; then
+        echo "FAIL  only ${successes:-0} of ${transactions:-?} answers were a success (is the page there?)"
         failed=1
     fi
     if ! kill -0 "$SERVER" 2> /dev/null; then
