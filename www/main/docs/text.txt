@@ -1,0 +1,1 @@
+A plain text file: the server sends it as text/plain and the browser shows it as it is.
