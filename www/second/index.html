@@ -2,10 +2,25 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>webserv: second site</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.ico">
 </head>
 <body>
+<main>
 <h1>webserv: second site</h1>
-<p>This is the other virtual host, served from <code>www/second</code>.</p>
+<p class="lead">This is the other site of the configuration, served from <code>www/second</code> by the same server.</p>
+<h2>Two ways lead here</h2>
+<ul>
+<li>Its own port: <code>http://localhost:8081/</code>.</li>
+<li>Its name on the port of the main site:
+<code>curl --resolve example.com:8080:127.0.0.1 http://example.com:8080/</code>.</li>
+</ul>
+<h2>Same addresses, other files</h2>
+<p><a href="/style.css">/style.css</a> and <a href="/favicon.ico">/favicon.ico</a> exist on both sites.
+Each site answers with the file of its own root.</p>
+<p><a href="http://localhost:8080/">To the main site</a></p>
+</main>
 </body>
 </html>
