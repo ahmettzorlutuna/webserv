@@ -2,16 +2,37 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>webserv</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webserv: main site</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.ico">
 </head>
 <body>
+<header>
+<a class="brand" href="/"><img src="/images/logo.png" alt="" width="32" height="32">webserv</a>
+<nav>
+<a class="here" href="/">Home</a>
+<a href="/about.html">About</a>
+<a href="/upload.html">Upload</a>
+<a href="/cgi.html">CGI</a>
+<a href="/docs/">Docs</a>
+</nav>
+</header>
+<main>
 <h1>webserv: main site</h1>
-<p>This page is served by webserv from <code>www/main</code>.</p>
-<ul>
-<li><a href="/docs/">docs/</a> (a directory)</li>
-<li><a href="/uploads/">uploads/</a> (a directory with a listing)</li>
-<li><a href="/old-page">/old-page</a> (a redirect)</li>
-<li><a href="/missing">/missing</a> (a 404 page)</li>
+<p class="lead">This page is served by webserv, an HTTP/1.1 server written in C++98, from <code>www/main</code>.</p>
+<h2>What to try</h2>
+<ul class="cards">
+<li><a href="/about.html">A static page</a> HTML, a stylesheet and an image: each a file of its own.</li>
+<li><a href="/docs/">A directory listing</a> <code>/docs/</code> has no index file, so its content is listed.</li>
+<li><a href="/upload.html">An upload</a> Send a file with a form, get it back, delete it.</li>
+<li><a href="/cgi.html">CGI scripts</a> Python scripts answer a <code>GET</code> and a <code>POST</code>.</li>
+<li><a href="/old-page">A redirect</a> <code>/old-page</code> answers 301 and leads back here.</li>
+<li><a href="/missing">An error page</a> <code>/missing</code> does not exist: the 404 page of this site.</li>
+<li><a href="/kapouet/">Another directory</a> <code>/kapouet</code> is served from <code>www/subject_root</code>.</li>
+<li><a href="http://localhost:8081/">A second site</a> Port 8081 answers with a site of its own.</li>
 </ul>
+</main>
+<footer>Served by webserv</footer>
 </body>
 </html>

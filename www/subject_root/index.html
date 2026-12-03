@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webserv: another directory</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.ico">
+</head>
+<body>
+<header>
+<a class="brand" href="/"><img src="/images/logo.png" alt="" width="32" height="32">webserv</a>
+<nav>
+<a href="/">Home</a>
+<a href="/about.html">About</a>
+<a href="/upload.html">Upload</a>
+<a href="/cgi.html">CGI</a>
+<a href="/docs/">Docs</a>
+</nav>
+</header>
+<main>
+<h1>Another directory</h1>
+<p class="lead">The route <code>/kapouet</code> is not served from the root of the site but from
+<code>www/subject_root</code>.</p>
+<p>This page is <code>www/subject_root/index.html</code>, and
+<a href="pouic/toto/pouet">/kapouet/pouic/toto/pouet</a> is the file <code>www/subject_root/pouic/toto/pouet</code>.</p>
+<p class="note">That file has no extension, so it is sent as <code>application/octet-stream</code>: a browser saves
+it, <code>curl</code> shows it.</p>
+</main>
+<footer>Served by webserv</footer>
+</body>
+</html>
