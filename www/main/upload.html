@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webserv: upload</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.ico">
+</head>
+<body>
+<header>
+<a class="brand" href="/"><img src="/images/logo.png" alt="" width="32" height="32">webserv</a>
+<nav>
+<a href="/">Home</a>
+<a href="/about.html">About</a>
+<a class="here" href="/upload.html">Upload</a>
+<a href="/cgi.html">CGI</a>
+<a href="/docs/">Docs</a>
+</nav>
+</header>
+<main>
+<h1>Upload</h1>
+<p class="lead">The route <code>/uploads</code> accepts <code>POST</code> and <code>DELETE</code> and keeps its files in
+<code>www/main/uploads</code>.</p>
+<h2>Send a file</h2>
+<form method="post" action="/uploads" enctype="multipart/form-data">
+<label>Files <input type="file" name="file" multiple required></label>
+<button type="submit">Upload</button>
+</form>
+<p class="note">The answer is <code>201 Created</code> with a link to the stored file. A file bigger than the
+<code>client_max_body_size</code> of the configuration is refused with <code>413</code>.</p>
+<h2>Stored files</h2>
+<ul id="files" class="files">
+<li><noscript>This list needs JavaScript. Without it, see the <a href="/uploads/">listing of /uploads/</a>.</noscript></li>
+</ul>
+<p id="result" class="note"></p>
+<p class="note">The list is read from the <a href="/uploads/">listing of /uploads/</a> by
+<a href="/upload.js">upload.js</a>. A name leads to the file (<code>GET</code>), its button sends a
+<code>DELETE</code>.</p>
+</main>
+<footer>Served by webserv</footer>
+<script src="/upload.js"></script>
+</body>
+</html>

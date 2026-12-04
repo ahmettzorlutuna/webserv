@@ -41,8 +41,16 @@ if [ "$1" != "canaries" ]; then
     mkdir "$WORK/traces"
     echo "--- the end-to-end tests, traced"
     WEBSERV_PRELOAD="$WORK/iotrace.so" IOTRACE_DIR="$WORK/traces" \
-        python3 -m unittest discover -s tests/e2e 2>&1 | tail -3
-    tests_status=${PIPESTATUS[0]}
+        python3 -m unittest discover -s tests/e2e > "$WORK/tests.log" 2>&1
+    tests_status=$?
+    # A clean run is three lines; a run with a failure shows every failing test in full.
+    if [ "$tests_status" -eq 0 ]; then
+        tail -3 "$WORK/tests.log"
+    elif grep -q "^======" "$WORK/tests.log"; then
+        sed -n '/^======/,$p' "$WORK/tests.log"
+    else
+        tail -30 "$WORK/tests.log"
+    fi
     echo "--- the traces"
     python3 tests/tools/check_iotrace.py "$WORK/traces"
     check_status=$?

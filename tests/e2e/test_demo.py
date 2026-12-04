@@ -9,11 +9,27 @@ import glob
 import os
 import re
 import shutil
+import struct
 import tempfile
 import unittest
+import zlib
+from urllib.parse import urljoin, urlsplit
 
 import harness
 from harness import Connection, Server, build_request, multipart
+
+# The directories of www/ and how config/default.conf serves them: the port and the address
+# of the directory itself.
+SITES = ((8080, "/", "main"), (8080, "/kapouet/", "subject_root"), (8081, "/", "second"))
+# What a page links to in order to show an error.
+ERRORS_ON_PURPOSE = {"/missing": 404, "/cgi-bin/error.py": 502}
+# The script that never answers is stopped after ten seconds. Its link is not followed here:
+# test_cgi.py waits for that 504, with the same file.
+NOT_FOLLOWED = ("/cgi-bin/infinite.py",)
+# The type a file is sent with, by the end of its name.
+TYPES = {".html": "text/html", ".css": "text/css", ".js": "application/javascript",
+         ".json": "application/json", ".txt": "text/plain", ".png": "image/png",
+         ".svg": "image/svg+xml", ".ico": "image/x-icon"}
 
 
 class Shipped(object):
@@ -82,17 +98,81 @@ class DefaultConfiguration(DemoCase):
 
     config = "default.conf"
 
-    def test_main_page_and_every_link_on_it(self):
+    def files_of(self, directory):
+        """The files of a site a client may ask for, as paths below www/<directory>."""
+        found = []
+        top = self.site.path("www", directory)
+        for folder, folders, names in os.walk(top):
+            folders[:] = [name for name in folders if name != "uploads"]
+            for name in names:
+                if name.startswith(".") or (os.path.basename(folder) == "cgi-bin" and name.endswith(".py")):
+                    continue                                    # hidden, or a script: it is run, not sent
+                found.append(os.path.relpath(os.path.join(folder, name), top).replace(os.sep, "/"))
+        return sorted(found)
+
+    def test_main_page(self):
         page = self.get("/")
         self.assertEqual(page.status, 200)
+        self.assertEqual(page.header("Content-Type"), "text/html")
         self.assertEqual(page.body, self.site.read("www/main/index.html"))
-        links = re.findall(r'href="([^"]+)"', page.text())
-        self.assertTrue(links, "the main page links to nothing")
-        for link in links:
-            if link.startswith("http"):
-                continue
-            expected = (404,) if "missing" in link else (200, 301)
-            self.assertIn(self.get(link).status, expected, "the link %s of the main page" % link)
+
+    def test_every_page_has_the_same_menu(self):
+        expected = ["/", "/about.html", "/upload.html", "/cgi.html", "/docs/"]
+        with_menu = []
+        for port, prefix, directory in SITES:
+            for relative in self.files_of(directory):
+                if not relative.endswith(".html"):
+                    continue
+                page = self.site.read("www/%s/%s" % (directory, relative)).decode("utf-8")
+                menu = re.search(r"<nav>(.*?)</nav>", page, re.DOTALL)
+                if not menu:
+                    continue
+                with_menu.append(directory + "/" + relative)
+                self.assertEqual(re.findall(r'href="([^"]+)"', menu.group(1)), expected, with_menu[-1])
+                # The page a visitor is on is marked in the menu, and no other one.
+                own = prefix + ("" if relative == "index.html" else relative)
+                marked = re.findall(r'<a class="here" href="([^"]+)">', menu.group(1))
+                self.assertEqual(marked, [own] if own in expected else [], with_menu[-1])
+        self.assertEqual(with_menu, ["main/about.html", "main/cgi.html", "main/errors/404.html", "main/errors/50x.html",
+                                     "main/index.html", "main/upload.html", "subject_root/index.html"])
+
+    def test_every_file_of_the_sites_is_sent_as_it_is(self):
+        for port, prefix, directory in SITES:
+            files = self.files_of(directory)
+            self.assertIn("index.html", files)
+            for relative in files:
+                response = self.get(prefix + relative, port=self.site.ports[port])
+                where = "www/%s/%s" % (directory, relative)
+                self.assertEqual(response.status, 200, where)
+                self.assertTrue(response.body == self.site.read("www/%s/%s" % (directory, relative)), where)
+                expected = TYPES.get(os.path.splitext(relative)[1], "application/octet-stream")
+                self.assertEqual(response.header("Content-Type"), expected, where)
+
+    def test_everything_a_page_refers_to_is_there(self):
+        # Links, pictures, stylesheets, scripts and the addresses forms send to, on every page.
+        followed = 0
+        for port, prefix, directory in SITES:
+            for relative in self.files_of(directory):
+                if not relative.endswith(".html"):
+                    continue
+                page = self.get(prefix + relative, port=self.site.ports[port])
+                for reference in re.findall(r'\b(?:href|src|action)="([^"]*)"', page.text()):
+                    where = "%s in www/%s/%s" % (reference, directory, relative)
+                    target = urlsplit(urljoin("http://localhost:%d%s%s" % (port, prefix, relative), reference))
+                    # A machine at the defence may have no network: nothing comes from elsewhere.
+                    self.assertEqual(target.hostname, "localhost", where)
+                    self.assertIn(target.port, self.site.ports, where)
+                    address = target.path + ("?" + target.query if target.query else "")
+                    if address in NOT_FOLLOWED:
+                        self.assertTrue(os.path.isfile(self.site.path("www/main", address.lstrip("/"))), where)
+                        continue
+                    status = self.get(address, port=self.site.ports[target.port]).status
+                    if address in ERRORS_ON_PURPOSE:
+                        self.assertEqual(status, ERRORS_ON_PURPOSE[address], where)
+                    else:
+                        self.assertIn(status, (200, 301), where)
+                    followed += 1
+        self.assertGreater(followed, 50)                # the pages were found and read
 
     def test_head(self):
         response = self.request("HEAD", "/")
@@ -110,6 +190,9 @@ class DefaultConfiguration(DemoCase):
         for name in os.listdir(self.site.path("www/main/docs")):
             self.assertIn(('">%s' % name).encode(), listing.body, name)
         self.assertEqual(self.get("/docs").header("Location"), "/docs/")
+        deeper = self.get("/docs/more/")
+        self.assertIn(b'<a href="../">../</a>', deeper.body)
+        self.assertIn(b'<a href="deeper.txt">deeper.txt</a>', deeper.body)
 
     def test_redirect(self):
         response = self.get("/old-page")
@@ -150,6 +233,41 @@ class DefaultConfiguration(DemoCase):
         self.assertEqual(self.get("/uploads/form-upload.png").header("Content-Type"), "image/png")
         self.assertEqual(self.request("DELETE", "/uploads/form-upload.png").status, 204)
 
+    def test_upload_page(self):
+        page = self.get("/upload.html").text()
+        form = re.search(r'<form method="post" action="([^"]+)" enctype="multipart/form-data">', page)
+        field = re.search(r'<input type="file" name="([^"]+)"', page)
+        self.assertTrue(form and field, "upload.html has no form that sends a file")
+        body, content_type = multipart([(field.group(1), "from the page.txt", b"sent by the form", "text/plain")])
+        created = self.request("POST", form.group(1), [("Content-Type", content_type)], body)
+        self.assertEqual(created.status, 201)
+        # What upload.js does: it reads the listing of the store and sends DELETE to a file of it.
+        store = re.search(r'const store = "([^"]+)";', self.get("/upload.js").text())
+        self.assertTrue(store, "upload.js does not say which directory it lists")
+        self.assertIn('<script src="/upload.js"></script>', page)
+        links = re.findall(r'<a href="([^"]+)">', self.get(store.group(1)).text())
+        self.assertIn("from%20the%20page.txt", links)
+        address = store.group(1) + "from%20the%20page.txt"
+        self.assertEqual(self.get(address).body, b"sent by the form")
+        self.assertEqual(self.request("DELETE", address).status, 204)
+        self.assertEqual(self.get(address).status, 404)
+
+    def test_forms_of_the_cgi_page(self):
+        page = self.get("/cgi.html").text()
+        forms = re.findall(r'<form method="(\w+)" action="([^"]+)">(.*?)</form>', page, re.DOTALL)
+        self.assertEqual([form[:2] for form in forms], [("get", "/cgi-bin/hello.py"), ("post", "/cgi-bin/form.py")])
+        for method, action, inside in forms:
+            names = re.findall(r'<input type="text" name="([^"]+)"', inside)
+            self.assertTrue(names, action)
+            fields = "&".join("%s=the+%s+field" % (name, name) for name in names)
+            if method == "get":
+                self.assertIn(b"<h1>Hello, the name field!</h1>", self.get(action + "?" + fields).body)
+                continue
+            answer = self.request("POST", action, [("Content-Type", "application/x-www-form-urlencoded")],
+                                  fields.encode())
+            for name in names:
+                self.assertIn(("<li>%s = the %s field</li>" % (name, name)).encode(), answer.body)
+
     def test_scripts(self):
         hello = self.get("/cgi-bin/hello.py?name=Evaluator")
         self.assertEqual(hello.status, 200)
@@ -173,6 +291,16 @@ class DefaultConfiguration(DemoCase):
         self.assertNotEqual(other.body, main.body)
         second = self.request("GET", "/", port=self.site.ports[8081])
         self.assertEqual(second.body, self.site.read("www/second/index.html"))
+
+    def test_same_address_gives_the_file_of_each_site(self):
+        for address in ("/style.css", "/favicon.ico"):
+            of_main = self.get(address).body
+            by_port = self.get(address, port=self.site.ports[8081]).body
+            by_name = self.request("GET", address, [("Host", "example.com")]).body
+            self.assertEqual(of_main, self.site.read("www/main" + address))
+            self.assertEqual(by_port, self.site.read("www/second" + address))
+            self.assertEqual(by_name, by_port)
+            self.assertNotEqual(of_main, by_port)
 
 
 class SmallBody(DemoCase):
@@ -216,10 +344,14 @@ class NoErrorPages(DemoCase):
 
 
 class ShippedFiles(unittest.TestCase):
-    """What the configurations name has to be in the repository."""
+    """What is handed in, read from the repository itself: these tests need no server."""
 
     def configurations(self):
         return sorted(glob.glob(os.path.join(harness.REPO_ROOT, "config", "*.conf")))
+
+    def read(self, relative):
+        with open(os.path.join(harness.REPO_ROOT, relative), "rb") as stream:
+            return stream.read()
 
     def test_every_path_of_a_configuration_exists(self):
         self.assertTrue(self.configurations())
@@ -237,6 +369,40 @@ class ShippedFiles(unittest.TestCase):
                                 "%s names the error page %s, which is not in the repository" % (path, page))
             for interpreter in re.findall(r"\bcgi\s+\S+\s+(\S+);", text):
                 self.assertTrue(os.access(interpreter, os.X_OK), "%s: %s cannot be run" % (path, interpreter))
+
+    def test_stylesheets_need_no_other_file(self):
+        for directory in ("main", "second"):
+            sheet = self.read("www/%s/style.css" % directory).decode("utf-8")
+            self.assertNotIn("url(", sheet)
+            self.assertNotIn("@import", sheet)
+
+    def test_pictures_are_whole(self):
+        logo = self.read("www/main/images/logo.png")
+        self.assertEqual(logo[:8], b"\x89PNG\r\n\x1a\n")
+        position, chunks = 8, []
+        while position < len(logo):
+            length, kind = struct.unpack(">I4s", logo[position:position + 8])
+            data = logo[position + 8:position + 8 + length]
+            checksum = struct.unpack(">I", logo[position + 8 + length:position + 12 + length])[0]
+            self.assertEqual(zlib.crc32(kind + data) & 0xffffffff, checksum, kind)
+            chunks.append((kind, data))
+            position += 12 + length
+        self.assertEqual([kind for kind, data in chunks], [b"IHDR", b"IDAT", b"IEND"])
+        width, height, depth, colour = struct.unpack(">IIBB", chunks[0][1][:10])
+        self.assertEqual((width, height, depth, colour), (128, 128, 8, 6))            # 6: with transparency
+        self.assertEqual(len(zlib.decompress(chunks[1][1])), height * (1 + width * 4))
+
+        for directory in ("main", "second"):
+            icon = self.read("www/%s/favicon.ico" % directory)
+            reserved, kind, count = struct.unpack("<HHH", icon[:6])
+            self.assertEqual((reserved, kind), (0, 1), directory)
+            self.assertGreaterEqual(count, 1, directory)
+            for index in range(count):
+                entry = icon[6 + 16 * index:22 + 16 * index]
+                width, height, _, _, _, bits, size, offset = struct.unpack("<BBBBHHII", entry)
+                self.assertLessEqual(offset + size, len(icon), directory)
+                header, inner_width, inner_height = struct.unpack("<Iii", icon[offset:offset + 12])
+                self.assertEqual((header, inner_width, inner_height, bits), (40, width, 2 * height, 32), directory)
 
     def test_every_bad_configuration_says_what_it_expects(self):
         for path in sorted(glob.glob(os.path.join(harness.REPO_ROOT, "config", "bad", "*.conf"))):

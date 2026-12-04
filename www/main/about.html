@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webserv: about</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.ico">
+</head>
+<body>
+<header>
+<a class="brand" href="/"><img src="/images/logo.png" alt="" width="32" height="32">webserv</a>
+<nav>
+<a href="/">Home</a>
+<a class="here" href="/about.html">About</a>
+<a href="/upload.html">Upload</a>
+<a href="/cgi.html">CGI</a>
+<a href="/docs/">Docs</a>
+</nav>
+</header>
+<main>
+<h1>About</h1>
+<img class="logo" src="/images/logo.png" alt="The logo of webserv" width="128" height="128">
+<p class="lead">webserv is an HTTP/1.1 server written in C++98, the project of the same name at 42.</p>
+<h2>What it does</h2>
+<ul>
+<li>Serves static files, lists directories and redirects.</li>
+<li>Stores uploaded files (<code>POST</code>) and removes them (<code>DELETE</code>).</li>
+<li>Runs CGI scripts and sends their output as the answer.</li>
+<li>Listens on several ports and serves several sites, chosen by port and by host name.</li>
+<li>Answers errors with its own pages, or with the pages the configuration names.</li>
+<li>Reads its configuration from a file in the style of nginx.</li>
+</ul>
+<h2>How it works</h2>
+<p>One process, one loop, one <code>poll()</code>. Every socket and every pipe of a script is
+non-blocking and is read or written only when <code>poll()</code> reports it ready, so a slow
+client or a slow script never holds up the others.</p>
+<h2>This page</h2>
+<p>It is made of three files, each with its own type: <code>about.html</code> (<code>text/html</code>),
+<code>style.css</code> (<code>text/css</code>) and <code>images/logo.png</code> (<code>image/png</code>).
+The network tab of the developer tools shows the request for each of them, with its headers.</p>
+</main>
+<footer>Served by webserv</footer>
+</body>
+</html>

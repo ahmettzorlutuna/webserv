@@ -1,0 +1,235 @@
+/* The stylesheet of the main site: every page of www/main uses it. */
+
+:root {
+    --back: #f4f6f8;
+    --paper: #ffffff;
+    --ink: #1f2933;
+    --soft: #5a6772;
+    --line: #d8dee4;
+    --accent: #0b7285;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+    color: var(--ink);
+    background: var(--back);
+    overflow-wrap: break-word;
+}
+
+a {
+    color: var(--accent);
+}
+
+code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
+    font-size: 0.9em;
+    background: #e9eef2;
+    overflow-wrap: anywhere;
+}
+
+code:empty {
+    display: none;
+}
+
+h1 {
+    margin: 24px 0 8px;
+    font-size: 1.9rem;
+    line-height: 1.25;
+}
+
+h2 {
+    margin: 32px 0 8px;
+    font-size: 1.2rem;
+}
+
+/* The top of every page: the name of the site and the menu. */
+
+header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 32px;
+    padding: 12px 24px;
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: var(--ink);
+    text-decoration: none;
+}
+
+nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+nav a {
+    padding: 6px 12px;
+    border-radius: 6px;
+    color: var(--soft);
+    text-decoration: none;
+}
+
+nav a:hover {
+    color: var(--ink);
+    background: var(--back);
+}
+
+nav a.here {
+    color: #ffffff;
+    background: var(--accent);
+}
+
+/* The text of a page. */
+
+main {
+    max-width: 800px;
+    margin: 32px auto;
+    padding: 8px 32px 24px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+}
+
+.lead {
+    font-size: 1.1rem;
+    color: var(--soft);
+}
+
+.note {
+    font-size: 0.9rem;
+    color: var(--soft);
+}
+
+.logo {
+    float: right;
+    margin: 0 0 16px 24px;
+}
+
+footer {
+    margin: 0 0 32px;
+    font-size: 0.85rem;
+    text-align: center;
+    color: var(--soft);
+}
+
+/* The main page: what to try, one box each. */
+
+.cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+    padding: 0;
+    list-style: none;
+}
+
+.cards li {
+    padding: 12px 16px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-size: 0.92rem;
+    color: var(--soft);
+}
+
+.cards a {
+    display: block;
+    font-size: 1rem;
+    font-weight: 600;
+}
+
+/* Forms and buttons. */
+
+form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+}
+
+label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.9rem;
+    color: var(--soft);
+}
+
+input[type="text"] {
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: inherit;
+    color: var(--ink);
+}
+
+button {
+    padding: 8px 16px;
+    border: 0;
+    border-radius: 6px;
+    font: inherit;
+    color: #ffffff;
+    background: var(--accent);
+    cursor: pointer;
+}
+
+button:hover {
+    filter: brightness(1.15);
+}
+
+/* The upload page: the stored files, each with its button. */
+
+.files {
+    padding: 0;
+    list-style: none;
+}
+
+.files li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+/* A long name is broken into lines; it never pushes the button out or squeezes it. */
+.files a {
+    min-width: 0;
+}
+
+.files button {
+    flex-shrink: 0;
+    padding: 4px 12px;
+    font-size: 0.9rem;
+    background: #c92a2a;
+}
+
+/* The error pages. */
+
+.error {
+    text-align: center;
+}
+
+.error .code {
+    margin: 16px 0 0;
+    font-size: 5rem;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--accent);
+}

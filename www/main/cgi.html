@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>webserv: CGI</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.ico">
+</head>
+<body>
+<header>
+<a class="brand" href="/"><img src="/images/logo.png" alt="" width="32" height="32">webserv</a>
+<nav>
+<a href="/">Home</a>
+<a href="/about.html">About</a>
+<a href="/upload.html">Upload</a>
+<a class="here" href="/cgi.html">CGI</a>
+<a href="/docs/">Docs</a>
+</nav>
+</header>
+<main>
+<h1>CGI</h1>
+<p class="lead">In <code>/cgi-bin</code> a file that ends with <code>.py</code> is not sent as it is: the server runs
+it with <code>python3</code> and answers with what the script prints.</p>
+<h2>GET: a query string</h2>
+<form method="get" action="/cgi-bin/hello.py">
+<label>Your name <input type="text" name="name" value="42"></label>
+<button type="submit">Say hello</button>
+</form>
+<p class="note"><code>hello.py</code> finds the name in <code>QUERY_STRING</code>, a variable of its environment.</p>
+<h2>POST: a body</h2>
+<form method="post" action="/cgi-bin/form.py">
+<label>Name <input type="text" name="name"></label>
+<label>Message <input type="text" name="message"></label>
+<button type="submit">Send</button>
+</form>
+<p class="note"><code>form.py</code> reads the body of the request from its standard input.</p>
+<h2>More scripts</h2>
+<ul>
+<li><a href="/cgi-bin/env.py">env.py</a> prints the environment the server gives to a script.</li>
+<li><a href="/cgi-bin/cwd.py">cwd.py</a> runs in its own directory: it opens <code>data.txt</code> by a relative
+path.</li>
+<li><a href="/cgi-bin/error.py">error.py</a> stops with an error before it prints anything: <code>502</code>.</li>
+<li><a href="/cgi-bin/infinite.py">infinite.py</a> never answers: the server stops it after 10 seconds,
+<code>504</code>. Meanwhile the site keeps answering in another tab.</li>
+</ul>
+</main>
+<footer>Served by webserv</footer>
+</body>
+</html>
