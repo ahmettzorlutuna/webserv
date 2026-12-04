@@ -131,7 +131,7 @@ HttpResponse StaticFileHandler::serveListing(const HttpRequest& request,
     }
     page += "</pre><hr></body>\n</html>\n";
     response.setStatus(200);
-    response.setBody(page, "text/html");
+    response.setBody(page, MimeTypes::HTML_UTF8);
     return response;
 }
 

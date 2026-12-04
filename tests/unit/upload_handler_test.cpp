@@ -127,7 +127,7 @@ static void testRawBodyIsStoredUnderTheNameOfThePath()
     CHECK(response.getStatus() == 201);
     CHECK(contentOf("notes.txt") == "hello");
     CHECK(hasHeaderLine(response, "Location: /uploads/notes.txt"));
-    CHECK(hasHeaderLine(response, "Content-Type: text/html"));
+    CHECK(hasHeaderLine(response, "Content-Type: text/html; charset=utf-8"));
     CHECK(response.getBody().find("201 Created") != std::string::npos);
     CHECK(response.getBody().find("<a href=\"/uploads/notes.txt\">notes.txt</a>")
           != std::string::npos);
@@ -227,6 +227,22 @@ static void testTheNameIsEncodedInTheLocationAndEscapedInThePage()
     CHECK(response.getBody().find("<a href=\"/uploads/a%20b%231%3C%26%3E.txt\">"
                                   "a b#1&lt;&amp;&gt;.txt</a>") != std::string::npos);
     CHECK(response.getBody().find("1<&>") == std::string::npos);   // never raw in the page
+}
+
+static void testANameOutsideAsciiIsShownAsItIs()
+{
+    clearStore();
+    const LocationConfig location = makeLocation("/uploads", STORE_DIR);
+    // The Turkish word for "day": its second letter is two bytes in UTF-8.
+    const HttpResponse response = upload(location, "/uploads/g\xc3\xbcn.txt", "x");
+
+    CHECK(response.getStatus() == 201);
+    CHECK(contentOf("g\xc3\xbcn.txt") == "x");
+    CHECK(hasHeaderLine(response, "Location: /uploads/g%C3%BCn.txt"));
+    // The page shows the bytes of the name and says which encoding they are in.
+    CHECK(hasHeaderLine(response, "Content-Type: text/html; charset=utf-8"));
+    CHECK(response.getBody().find("<a href=\"/uploads/g%C3%BCn.txt\">g\xc3\xbcn.txt</a>")
+          != std::string::npos);
 }
 
 static void testTheLocationOfTheRootHasNoDoubleSlash()
@@ -543,6 +559,7 @@ int main()
     testOnlyThePartAfterTheLocationCountsAsTheName();
     testNamesThatCannotBeUsedAreReplaced();
     testTheNameIsEncodedInTheLocationAndEscapedInThePage();
+    testANameOutsideAsciiIsShownAsItIs();
     testTheLocationOfTheRootHasNoDoubleSlash();
     testAnEmptyBodyIsAnEmptyFile();
     testLocationsWithoutAUsableStore();

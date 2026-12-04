@@ -41,10 +41,12 @@ static const char* const TEST_DIRS[] =
 };
 
 // The names in the directory listing test. They are odd on purpose: each one needs one of the
-// two protections (HTML escaping in the text, %XX in the address).
+// two protections (HTML escaping in the text, %XX in the address). The one with "\xc3\xbc" is
+// the Turkish word for "day": a letter outside ASCII, two bytes in UTF-8.
 static const char* const LISTING_FILES[] =
 {
-    "a.txt", "b.txt", ".hidden", "hash#.txt", "q?.txt", "space name.txt", "weird <&\".txt"
+    "a.txt", "b.txt", ".hidden", "hash#.txt", "q?.txt", "space name.txt", "weird <&\".txt",
+    "g\xc3\xbcn.txt"
 };
 
 // Every byte value, including '\0', "\r\n" and bytes above 127.
@@ -329,7 +331,10 @@ static void testListingShowsTheEntries()
     std::vector<std::string> expected;
 
     CHECK(response.getStatus() == 200);
-    CHECK(response.serialize().find("\r\nContent-Type: text/html\r\n") != std::string::npos);
+    // The names are written as the file system has them, in UTF-8, and the answer says so: a
+    // browser that has to guess shows two wrong letters for each letter outside ASCII.
+    CHECK(response.serialize().find("\r\nContent-Type: text/html; charset=utf-8\r\n")
+          != std::string::npos);
     CHECK(page.find("<title>Index of /listing/</title>") != std::string::npos);
     CHECK(page.find("<h1>Index of /listing/</h1>") != std::string::npos);
 
@@ -337,6 +342,7 @@ static void testListingShowsTheEntries()
     expected.push_back("<a href=\"../\">../</a>");
     expected.push_back("<a href=\"a.txt\">a.txt</a>");
     expected.push_back("<a href=\"b.txt\">b.txt</a>");
+    expected.push_back("<a href=\"g%C3%BCn.txt\">g\xc3\xbcn.txt</a>");
     expected.push_back("<a href=\"hash%23.txt\">hash#.txt</a>");
     expected.push_back("<a href=\"q%3F.txt\">q?.txt</a>");
     expected.push_back("<a href=\"space%20name.txt\">space name.txt</a>");

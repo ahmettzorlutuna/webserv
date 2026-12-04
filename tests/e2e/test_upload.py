@@ -50,7 +50,7 @@ class RawUploads(UploadCase):
         created = self.post("/uploads/notes.txt", b"first line\nsecond line\n")
         self.assert_status(created, 201)
         self.assertEqual(created.header("Location"), "/uploads/notes.txt")
-        self.assertEqual(created.header("Content-Type"), "text/html")
+        self.assertEqual(created.header("Content-Type"), "text/html; charset=utf-8")
         self.assertIn(b'<a href="/uploads/notes.txt">notes.txt</a>', created.body)
         self.assertEqual(self.content("notes.txt"), b"first line\nsecond line\n")
 
@@ -270,6 +270,21 @@ class MultipartUploads(UploadCase):
             self.assertIn(('<a href="/uploads/%s">%s</a>' % (name, name)).encode(), response.body)
         self.assertEqual(self.content("b.bin"), b"\x00\x01\x02")
         self.assertEqual(self.content("c.txt"), b"")
+
+    def test_file_name_outside_ascii(self):
+        # A browser sends the name in the encoding of its page, UTF-8. The answer shows the name
+        # and says which encoding it is in: a browser that has to guess shows other letters.
+        name = u"\u00f6dev \u00e7\u0131kt\u0131s\u0131.txt"         # Turkish for "homework output"
+        address = "/uploads/%C3%B6dev%20%C3%A7%C4%B1kt%C4%B1s%C4%B1.txt"
+        response = self.post_form([("file", name, b"homework\n", "text/plain")])
+        self.assert_status(response, 201)
+        self.assertEqual(self.stored(), [name])
+        self.assertEqual(response.header("Location"), address)
+        self.assertEqual(response.header("Content-Type"), "text/html; charset=utf-8")
+        self.assertIn((u'<a href="%s">%s</a>' % (address, name)).encode("utf-8"), response.body)
+        self.assertEqual(self.get(address).body, b"homework\n")
+        self.assert_status(self.request("DELETE", address), 204)
+        self.assertEqual(self.stored(), [])
 
     def test_binary_content_with_line_ends_and_dashes(self):
         tricky = b"\r\n--not the boundary\r\n\r\n--" + bytes(bytearray(range(256))) * 64 + b"\r\n--\r\n"

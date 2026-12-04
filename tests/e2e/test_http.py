@@ -133,6 +133,7 @@ class Directories(WebservTestCase):
     def build_site(cls, site):
         site.write("www/main/listing/.secret", "not in the listing\n")
         site.write("www/main/listing/<b>&\"q\".txt", "a name that must be escaped\n")
+        site.write(u"www/main/listing/g\u00fcn.txt", "a name outside ASCII\n")
         site.write("www/main/listing/index.htm", "an index of another name\n")
         os.makedirs(site.path("www/main/listing/empty"))
         os.makedirs(site.path("www/main/index-is-a-directory/index.html"))
@@ -207,7 +208,7 @@ server {
     def test_listing(self):
         response = self.get("/listing/sub/")
         self.assert_status(response, 200)
-        self.assertEqual(response.header("Content-Type"), "text/html")
+        self.assertEqual(response.header("Content-Type"), "text/html; charset=utf-8")
         page = response.text()
         self.assertIn("<title>Index of /listing/sub/</title>", page)
         self.assertIn('<a href="../">../</a>', page)
@@ -229,6 +230,15 @@ server {
     def test_links_of_the_listing_lead_to_the_files(self):
         self.assertEqual(self.get("/listing/two%20words.txt").body, b"2\n")
         self.assertEqual(self.get("/listing/%3Cb%3E%26%22q%22.txt").body, b"a name that must be escaped\n")
+        self.assertEqual(self.get("/listing/g%C3%BCn.txt").body, b"a name outside ASCII\n")
+
+    def test_listing_says_which_encoding_its_names_are_in(self):
+        # A name is written as the file system has it, in UTF-8. A browser that is not told
+        # so guesses another encoding and shows two wrong letters for each letter outside ASCII.
+        response = self.get("/listing/")
+        self.assertEqual(response.header("Content-Type"), "text/html; charset=utf-8")
+        self.assertIn(u'<a href="g%C3%BCn.txt">g\u00fcn.txt</a>'.encode("utf-8"), response.body)
+        self.assertEqual(self.request("HEAD", "/listing/").header("Content-Type"), "text/html; charset=utf-8")
 
     def test_listing_of_an_empty_directory(self):
         response = self.get("/listing/empty/")
