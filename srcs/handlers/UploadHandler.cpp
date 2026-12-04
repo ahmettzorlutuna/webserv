@@ -8,6 +8,7 @@
 
 #include "config/LocationConfig.hpp"
 #include "http/ErrorPages.hpp"
+#include "http/MimeTypes.hpp"
 #include "http/Multipart.hpp"
 #include "utils/FileUtils.hpp"
 #include "utils/StringUtils.hpp"
@@ -117,7 +118,7 @@ namespace
         }
         page += "</ul>\n</body>\n</html>\n";
         response.setStatus(201);
-        response.setBody(page, "text/html");
+        response.setBody(page, MimeTypes::HTML_UTF8);
         return response;
     }
 }
