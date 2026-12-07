@@ -21,6 +21,9 @@ from harness import Connection, Server, build_request, multipart
 # The directories of www/ and how config/default.conf serves them: the port and the address
 # of the directory itself.
 SITES = ((8080, "/", "main"), (8080, "/kapouet/", "subject_root"), (8081, "/", "second"))
+# The endings every shipped configuration gives to an interpreter in /cgi-bin: such a file is
+# run, not sent.
+SCRIPTS = (".py", ".pl")
 # What a page links to in order to show an error.
 ERRORS_ON_PURPOSE = {"/missing": 404, "/cgi-bin/error.py": 502}
 # The script that never answers is stopped after ten seconds. Its link is not followed here:
@@ -105,7 +108,7 @@ class DefaultConfiguration(DemoCase):
         for folder, folders, names in os.walk(top):
             folders[:] = [name for name in folders if name != "uploads"]
             for name in names:
-                if name.startswith(".") or (os.path.basename(folder) == "cgi-bin" and name.endswith(".py")):
+                if name.startswith(".") or (os.path.basename(folder) == "cgi-bin" and name.endswith(SCRIPTS)):
                     continue                                    # hidden, or a script: it is run, not sent
                 found.append(os.path.relpath(os.path.join(folder, name), top).replace(os.sep, "/"))
         return sorted(found)
