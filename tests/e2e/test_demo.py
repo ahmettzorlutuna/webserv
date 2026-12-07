@@ -258,7 +258,8 @@ class DefaultConfiguration(DemoCase):
     def test_forms_of_the_cgi_page(self):
         page = self.get("/cgi.html").text()
         forms = re.findall(r'<form method="(\w+)" action="([^"]+)">(.*?)</form>', page, re.DOTALL)
-        self.assertEqual([form[:2] for form in forms], [("get", "/cgi-bin/hello.py"), ("post", "/cgi-bin/form.py")])
+        self.assertEqual([form[:2] for form in forms], [("get", "/cgi-bin/hello.py"), ("post", "/cgi-bin/form.py"),
+                                                        ("get", "/cgi-bin/hello.pl")])
         for method, action, inside in forms:
             names = re.findall(r'<input type="text" name="([^"]+)"', inside)
             self.assertTrue(names, action)
