@@ -6,17 +6,19 @@ in a copy of `config/` and `www/`, so that nothing is written into the repositor
     python3 -m unittest discover -s tests/e2e -p test_demo.py -v
 """
 import glob
+import json
 import os
 import re
 import shutil
 import struct
 import tempfile
+import time
 import unittest
 import zlib
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 import harness
-from harness import Connection, Server, build_request, multipart
+from harness import Connection, Server, build_request, chunked, multipart
 
 # The directories of www/ and how config/default.conf serves them: the port and the address
 # of the directory itself.
@@ -307,6 +309,348 @@ class DefaultConfiguration(DemoCase):
             self.assertNotEqual(of_main, by_port)
 
 
+class Visitor(object):
+    """What a browser does with cookies: it keeps what Set-Cookie gives and sends it back."""
+
+    def __init__(self, case):
+        self.case = case
+        self.cookies = {}
+
+    def request(self, method, target, form=None):
+        headers = []
+        if self.cookies:
+            headers.append(("Cookie", "; ".join("%s=%s" % pair for pair in sorted(self.cookies.items()))))
+        body = None
+        if form is not None:
+            headers.append(("Content-Type", "application/x-www-form-urlencoded"))
+            body = urlencode(form).encode("ascii")
+        response = self.case.request(method, target, headers, body)
+        for line in response.all("Set-Cookie"):
+            pair, _, attributes = line.partition(";")
+            name, _, value = pair.partition("=")
+            if "Max-Age=0" in attributes:
+                self.cookies.pop(name, None)
+            else:
+                self.cookies[name] = value
+        return response
+
+    def get(self, target):
+        return self.request("GET", target)
+
+    def post(self, target, form):
+        """Sends a form and goes where the answer leads, as a browser does after a 303."""
+        answer = self.request("POST", target, form)
+        self.case.assertEqual((answer.status, answer.body), (303, b""), "%s %r" % (target, form))
+        return answer, self.get(answer.header("Location"))
+
+
+class BonusExamples(DemoCase):
+    """The examples of the bonus part: a cookie, a session, and a second kind of script."""
+
+    config = "default.conf"
+    SESSION = "/cgi-bin/session.py"
+    COOKIE = "/cgi-bin/cookie.py"
+    PERL = "/cgi-bin/hello.pl"
+
+    def store(self, *names):
+        """Where session.py keeps the sessions: next to the sites, in none of them."""
+        return self.site.path("www", "sessions", *names)
+
+    def kept(self, session_id):
+        with open(self.store(session_id)) as stream:
+            return json.load(stream)
+
+    def keep(self, name, content, age=0):
+        with open(self.store(name), "w") as stream:
+            stream.write(content)
+        moment = time.time() - age
+        os.utime(self.store(name), (moment, moment))
+
+    def shown(self, page, element):
+        """What a page of a script shows in the element with this id."""
+        found = re.search(r'<(\w+) id="%s">(.*?)</\1>' % element, page.text(), re.DOTALL)
+        self.assertTrue(found, "no element with the id %s in %r" % (element, page.text()))
+        return found.group(2)
+
+    def assert_new_session(self, visitor, page, refused):
+        self.assertEqual(page.status, 200, refused)
+        self.assertRegex(visitor.cookies["SESSIONID"], r"^[0-9a-f]{32}$", refused)
+        self.assertNotEqual(visitor.cookies["SESSIONID"], refused)
+        self.assertEqual(self.shown(page, "visits"), "Visit 1 of this session.", refused)
+        self.assertEqual(self.shown(page, "who"), "No name yet.", refused)
+
+    # --- a session -------------------------------------------------------------------
+
+    def test_first_visit_starts_a_session(self):
+        visitor = Visitor(self)
+        page = visitor.get(self.SESSION)
+        self.assertEqual(page.status, 200)
+        self.assertEqual(page.header("Content-Type"), "text/html; charset=utf-8")
+        self.assertEqual(len(page.all("Set-Cookie")), 1)
+        self.assertRegex(page.header("Set-Cookie"), r"^SESSIONID=[0-9a-f]{32}; Path=/; HttpOnly; SameSite=Lax$")
+        session_id = visitor.cookies["SESSIONID"]
+        self.assertEqual(self.shown(page, "visits"), "Visit 1 of this session.")
+        self.assertEqual(self.shown(page, "who"), "No name yet.")
+        self.assertEqual(self.kept(session_id), {"visits": 1, "name": ""})
+        # The page shows where the session is kept, with the beginning of the id only.
+        self.assertIn(("www/sessions/%s..." % session_id[:8]).encode(), page.body)
+        self.assertNotIn(session_id.encode(), page.body)
+        # What is kept is for the server alone.
+        self.assertEqual(os.stat(self.store()).st_mode & 0o077, 0)
+        self.assertEqual(os.stat(self.store(session_id)).st_mode & 0o077, 0)
+
+    def test_visits_are_counted_for_each_visitor(self):
+        first, second = Visitor(self), Visitor(self)
+        first.get(self.SESSION)
+        for visit in (2, 3):
+            page = first.get(self.SESSION)
+            self.assertEqual(page.all("Set-Cookie"), [])                # the session goes on: no new id
+            self.assertEqual(self.shown(page, "visits"), "Visit %d of this session." % visit)
+        self.assertEqual(self.shown(second.get(self.SESSION), "visits"), "Visit 1 of this session.")
+        self.assertNotEqual(first.cookies["SESSIONID"], second.cookies["SESSIONID"])
+        self.assertEqual(self.shown(first.get(self.SESSION), "visits"), "Visit 4 of this session.")
+        self.assertEqual(self.kept(first.cookies["SESSIONID"])["visits"], 4)
+        self.assertEqual(self.kept(second.cookies["SESSIONID"])["visits"], 1)
+
+    def test_head_counts_as_a_visit(self):
+        visitor = Visitor(self)
+        head = visitor.request("HEAD", self.SESSION)
+        self.assertEqual((head.status, head.body), (200, b""))
+        self.assertIn("SESSIONID", visitor.cookies)                     # the headers of a HEAD are the ones of a GET
+        self.assertEqual(self.shown(visitor.get(self.SESSION), "visits"), "Visit 2 of this session.")
+
+    def test_name_is_kept_on_the_server(self):
+        visitor, other = Visitor(self), Visitor(self)
+        visitor.get(self.SESSION)
+        other.get(self.SESSION)
+        session_id = visitor.cookies["SESSIONID"]
+        answer, page = visitor.post(self.SESSION, {"name": 'Ali <b>Veli</b> & "co"'})
+        self.assertEqual(answer.header("Location"), self.SESSION)
+        self.assertEqual(answer.all("Set-Cookie"), [])
+        self.assertEqual(self.shown(page, "who"), "Hello, Ali &lt;b&gt;Veli&lt;/b&gt; &amp; &quot;co&quot;!")
+        self.assertIn(b'name="name" value="Ali &lt;b&gt;Veli&lt;/b&gt; &amp; &quot;co&quot;">', page.body)
+        self.assertEqual(self.shown(page, "visits"), "Visit 2 of this session.")
+        self.assertEqual(visitor.cookies, {"SESSIONID": session_id})    # the id is all that travels
+        self.assertEqual(self.kept(session_id), {"visits": 2, "name": 'Ali <b>Veli</b> & "co"'})
+        self.assertEqual(self.shown(other.get(self.SESSION), "who"), "No name yet.")
+
+        answer, page = visitor.post(self.SESSION, {"name": "\u00c7a\u011fr\u0131 \u00d6zt\u00fcrk"})
+        self.assertEqual(self.shown(page, "who"), "Hello, \u00c7a\u011fr\u0131 \u00d6zt\u00fcrk!")
+        visitor.post(self.SESSION, {"name": "x" * 100})
+        self.assertEqual(self.kept(session_id)["name"], "x" * 40)       # a name has a largest length
+        answer, page = visitor.post(self.SESSION, {"name": ""})
+        self.assertEqual(self.shown(page, "who"), "No name yet.")
+        self.assertEqual(visitor.cookies, {"SESSIONID": session_id})
+
+    def test_form_before_any_visit_starts_a_session_too(self):
+        visitor = Visitor(self)
+        answer, page = visitor.post(self.SESSION, {"name": "Early"})
+        self.assertEqual(len(answer.all("Set-Cookie")), 1)
+        self.assertEqual(self.shown(page, "who"), "Hello, Early!")
+        self.assertEqual(self.shown(page, "visits"), "Visit 1 of this session.")
+        self.assertEqual(page.all("Set-Cookie"), [])
+
+    def test_end_of_a_session(self):
+        visitor = Visitor(self)
+        visitor.get(self.SESSION)
+        visitor.post(self.SESSION, {"name": "Ali"})
+        ended = visitor.cookies["SESSIONID"]
+        self.assertTrue(os.path.isfile(self.store(ended)))
+        answer = visitor.request("POST", self.SESSION, {"end": "1"})
+        self.assertEqual((answer.status, answer.header("Location")), (303, self.SESSION))
+        self.assertEqual(answer.all("Set-Cookie"), ["SESSIONID=; Path=/; Max-Age=0"])
+        self.assertEqual(visitor.cookies, {})                           # the browser forgets the id
+        self.assertFalse(os.path.exists(self.store(ended)))             # and the server what it kept
+        self.assert_new_session(visitor, visitor.get(self.SESSION), ended)
+        # The id that ended is worth nothing, even to a client that still sends it.
+        late = Visitor(self)
+        late.cookies["SESSIONID"] = ended
+        self.assert_new_session(late, late.get(self.SESSION), ended)
+        # Ending a session that never was is no error.
+        nobody = Visitor(self)
+        answer = nobody.request("POST", self.SESSION, {"end": "1"})
+        self.assertEqual((answer.status, answer.all("Set-Cookie")), (303, ["SESSIONID=; Path=/; Max-Age=0"]))
+
+    def test_ids_the_server_did_not_give_are_not_used(self):
+        Visitor(self).get(self.SESSION)                                 # the store is there
+        planted = {"visits": 41, "name": "planted"}
+        with open(self.site.path("www", "planted"), "w") as stream:     # next to the store, not in it
+            json.dump(planted, stream)
+        self.keep("planted", json.dumps(planted))                       # in the store, under a name no id has
+        self.keep("b" * 32, "[1, 2]")                                   # the name of an id, not the content
+        self.keep("c" * 32, '{"visits": "many", "name": 7}')
+        self.keep("d" * 32, "")
+        forged = ["../planted", "../../www/planted", "planted", "0" * 32, "A" * 32, "a" * 31, "a" * 33,
+                  "b" * 32, "c" * 32, "d" * 32, "x", ".", "..", "/etc/passwd", "%2e%2e/planted", "a" * 32 + "/"]
+        for refused in forged:
+            visitor = Visitor(self)
+            visitor.cookies["SESSIONID"] = refused
+            self.assert_new_session(visitor, visitor.get(self.SESSION), refused)
+        with Connection(self.port) as connection:                       # and an id that is no value at all
+            page = connection.request("GET", self.SESSION, [("Cookie", "SESSIONID")])
+        self.assertEqual(self.shown(page, "visits"), "Visit 1 of this session.")
+        with open(self.site.path("www", "planted")) as stream:
+            self.assertEqual(json.load(stream), planted)                # nothing outside the store was touched
+        with open(self.store("planted")) as stream:
+            self.assertEqual(json.load(stream), planted)
+        for name in os.listdir(self.store()):                           # and nothing odd was left in it
+            self.assertTrue(name == "planted" or re.match(r"^[0-9a-f]{32}$", name), name)
+
+    def test_session_nobody_asked_for_ends(self):
+        visitor = Visitor(self)
+        visitor.get(self.SESSION)
+        visitor.post(self.SESSION, {"name": "Ali"})
+        old = visitor.cookies["SESSIONID"]
+        two_days = 2 * 24 * 3600
+        os.utime(self.store(old), (time.time() - two_days, time.time() - two_days))
+        self.keep("tmpleftover", "half a file", age=two_days)
+        self.keep("e" * 32, '{"visits": 5, "name": "still here"}', age=60)
+        self.assert_new_session(visitor, visitor.get(self.SESSION), old)
+        # Starting a session removes what is too old, and nothing else.
+        self.assertFalse(os.path.exists(self.store(old)))
+        self.assertFalse(os.path.exists(self.store("tmpleftover")))
+        recent = Visitor(self)
+        recent.cookies["SESSIONID"] = "e" * 32
+        page = recent.get(self.SESSION)
+        self.assertEqual(self.shown(page, "who"), "Hello, still here!")
+        self.assertEqual(self.shown(page, "visits"), "Visit 6 of this session.")
+
+    def test_sessions_are_not_served(self):
+        visitor = Visitor(self)
+        visitor.get(self.SESSION)
+        session_id = visitor.cookies["SESSIONID"]
+        self.assertTrue(os.path.isfile(self.store(session_id)))
+        for port in sorted(self.site.ports.values()):
+            for target in ("/sessions/", "/sessions/" + session_id, "/../sessions/" + session_id,
+                           "/cgi-bin/../../sessions/" + session_id, "/kapouet/../sessions/" + session_id,
+                           "/cgi-bin/%2e%2e/%2e%2e/sessions/" + session_id, "/uploads/../../sessions/" + session_id):
+                with Connection(port) as connection:
+                    self.assertIn(connection.request("GET", target).status, (400, 404), target)
+
+    def test_session_of_many_requests_at_once(self):
+        # A browser asks for several things at the same time, with the same cookie.
+        visitor = Visitor(self)
+        visitor.get(self.SESSION)
+        cookie = [("Cookie", "SESSIONID=" + visitor.cookies["SESSIONID"])]
+        connections = [Connection(self.port, timeout=15.0) for _ in range(12)]
+        try:
+            for connection in connections:
+                connection.send(build_request("GET", self.SESSION, cookie))
+            answers = [connection.read_response() for connection in connections]
+        finally:
+            for connection in connections:
+                connection.close()
+        self.assertEqual([answer.status for answer in answers], [200] * 12)
+        self.assertEqual([answer.all("Set-Cookie") for answer in answers], [[]] * 12)
+        self.assertTrue(2 <= self.kept(visitor.cookies["SESSIONID"])["visits"] <= 13)
+        self.assertEqual([name for name in os.listdir(self.store()) if name.startswith("tmp")], [])
+
+    # --- a cookie --------------------------------------------------------------------
+
+    def test_language_cookie(self):
+        visitor = Visitor(self)
+        page = visitor.get(self.COOKIE)
+        self.assertEqual(page.status, 200)
+        self.assertEqual(page.header("Content-Type"), "text/html; charset=utf-8")
+        self.assertEqual(page.all("Set-Cookie"), [])                    # looking at the page sets nothing
+        self.assertEqual(self.shown(page, "greeting"), "Hello!")
+        self.assertIn("had no <code>lang</code> cookie", self.shown(page, "received"))
+
+        answer, page = visitor.post(self.COOKIE, {"lang": "tr"})
+        self.assertEqual(answer.header("Location"), self.COOKIE)
+        self.assertEqual(answer.all("Set-Cookie"), ["lang=tr; Path=/; Max-Age=3600; SameSite=Lax"])
+        self.assertEqual(self.shown(page, "greeting"), "Merhaba!")
+        self.assertIn("<code>lang=tr</code>", self.shown(page, "received"))
+        self.assertEqual(self.shown(visitor.get(self.COOKIE), "greeting"), "Merhaba!")     # on every later request
+        answer, page = visitor.post(self.COOKIE, {"lang": "fr"})
+        self.assertEqual(self.shown(page, "greeting"), "Bonjour!")
+
+        answer, page = visitor.post(self.COOKIE, {"lang": "klingon"})   # not a language of the page
+        self.assertEqual(answer.all("Set-Cookie"), [])
+        self.assertEqual(self.shown(page, "greeting"), "Bonjour!")
+        answer, page = visitor.post(self.COOKIE, {})
+        self.assertEqual(answer.all("Set-Cookie"), [])
+
+        answer, page = visitor.post(self.COOKIE, {"forget": "1"})
+        self.assertEqual(answer.all("Set-Cookie"), ["lang=; Path=/; Max-Age=0"])
+        self.assertEqual(visitor.cookies, {})
+        self.assertEqual(self.shown(page, "greeting"), "Hello!")
+
+    def test_cookie_a_client_made_up(self):
+        visitor = Visitor(self)
+        visitor.cookies["lang"] = "<script>alert(1)</script>"
+        page = visitor.get(self.COOKIE)
+        self.assertEqual(self.shown(page, "greeting"), "Hello!")
+        self.assertNotIn(b"<script>", page.body)
+        self.assertIn(b"<code>lang=&lt;script&gt;alert(1)&lt;/script&gt;</code>", page.body)
+
+    def test_each_script_finds_its_own_cookie(self):
+        visitor = Visitor(self)
+        visitor.get(self.SESSION)
+        visitor.post(self.COOKIE, {"lang": "tr"})
+        self.assertEqual(sorted(visitor.cookies), ["SESSIONID", "lang"])
+        self.assertEqual(self.shown(visitor.get(self.SESSION), "visits"), "Visit 2 of this session.")
+        page = visitor.get(self.COOKIE)
+        self.assertEqual(self.shown(page, "greeting"), "Merhaba!")
+        self.assertNotIn(visitor.cookies["SESSIONID"].encode(), page.body)      # not its cookie: not shown
+        # Other cookies around it, and the spaces a client may leave out or add.
+        crowded = [("Cookie", "a=1;lang=fr;  b=2; =odd; alone; SESSIONID=%s" % visitor.cookies["SESSIONID"])]
+        self.assertEqual(self.shown(self.get(self.COOKIE, headers=crowded), "greeting"), "Bonjour!")
+        self.assertEqual(self.shown(self.get(self.SESSION, headers=crowded), "visits"), "Visit 3 of this session.")
+
+    def test_bytes_that_are_no_text_in_a_cookie(self):
+        # Whatever the server lets through, a script answers: never a 502.
+        for script, element in ((self.COOKIE, "greeting"), (self.SESSION, "visits")):
+            with Connection(self.port) as connection:
+                answer = connection.request("GET", script, [("Cookie", "lang=\xff\xfe; SESSIONID=\xc3\x28\x80")])
+            self.assertEqual(answer.status, 200, script)
+            self.assertTrue(self.shown(answer, element), script)
+
+    # --- a second interpreter --------------------------------------------------------
+
+    def test_perl_script(self):
+        page = self.get(self.PERL + "?name=Evaluator")
+        self.assertEqual(page.status, 200)
+        self.assertEqual(page.header("Content-Type"), "text/html; charset=utf-8")
+        self.assertIn(b"<h1>Hello, Evaluator!</h1>", page.body)
+        self.assertRegex(self.shown(page, "interpreter"), r"^Written by <code>perl</code> 5\.\d+\.\d+\.$")
+        self.assertNotIn(b"use strict", page.body)                      # run, not sent
+        self.assertIn(b"<h1>Hello, world!</h1>", self.get(self.PERL).body)
+        self.assertIn(b"<h1>Hello, world!</h1>", self.get(self.PERL + "?name=").body)
+        self.assertIn(b"<h1>Hello, a b c!</h1>", self.get(self.PERL + "?x=1&name=a+b%20c&name=second").body)
+        self.assertIn(b"<h1>Hello, &lt;b&gt;&amp;&quot;&#x27;!</h1>", self.get(self.PERL + "?name=%3Cb%3E%26%22%27").body)
+        self.assertIn("<h1>Hello, \u00c7a\u011fr\u0131!</h1>".encode("utf-8"),
+                      self.get(self.PERL + "?name=%C3%87a%C4%9Fr%C4%B1").body)
+
+    def test_perl_script_reads_a_body(self):
+        form = [("Content-Type", "application/x-www-form-urlencoded")]
+        posted = self.request("POST", self.PERL, form, b"name=in+the+body")
+        self.assertIn(b"<h1>Hello, in the body!</h1>", posted.body)
+        in_chunks = self.request("POST", self.PERL, form + [("Transfer-Encoding", "chunked")],
+                                 chunked(b"name=sent+in+chunks", [5]))
+        self.assertIn(b"<h1>Hello, sent in chunks!</h1>", in_chunks.body)
+        self.assertIn(b"<h1>Hello, world!</h1>", self.request("POST", self.PERL, form, b"").body)
+        head = self.request("HEAD", self.PERL + "?name=x")
+        self.assertEqual((head.status, head.body), (200, b""))
+        self.assertEqual(head.header("Content-Length"), str(len(self.get(self.PERL + "?name=x").body)))
+
+    def test_both_interpreters_give_the_same_greeting(self):
+        for query in ("", "?name=Ali", "?name=a+b%20c", "?name=%3Cb%3E%26%22%27", "?x=1&name=first&name=second",
+                      "?name=", "?name=%C3%87a%C4%9Fr%C4%B1", "?other=1"):
+            lines = [re.findall(r"<h1>.*</h1>|<p>Query: .*</p>", self.get(script + query).text())
+                     for script in ("/cgi-bin/hello.py", self.PERL)]
+            self.assertEqual(len(lines[0]), 2, query)
+            self.assertEqual(lines[0], lines[1], query)
+
+    def test_everything_a_page_of_a_script_refers_to_is_there(self):
+        for script in (self.SESSION, self.COOKIE, self.PERL):
+            references = re.findall(r'\b(?:href|src|action)="([^"]*)"', self.get(script).text())
+            self.assertGreaterEqual(len(references), 2, script)
+            for reference in references:
+                self.assertTrue(reference.startswith("/"), "%s in %s" % (reference, script))
+                self.assertEqual(self.get(reference).status, 200, "%s in %s" % (reference, script))
+
+
 class SmallBody(DemoCase):
     """config/small_body.conf: a body limit of 10 bytes."""
 
@@ -329,6 +673,10 @@ class SmallBody(DemoCase):
             connection.send(build_request("POST", "/cgi-bin/form.py", body=b"x" * 1025))
             self.assertEqual(connection.read_response().status, 413)
 
+    def test_both_interpreters(self):
+        self.assertIn(b"<h1>Hello, here!</h1>", self.get("/cgi-bin/hello.py?name=here").body)
+        self.assertIn(b"<h1>Hello, here!</h1>", self.get("/cgi-bin/hello.pl?name=here").body)
+
 
 class NoErrorPages(DemoCase):
     """config/no_error_pages.conf: the pages the server makes itself."""
@@ -345,6 +693,10 @@ class NoErrorPages(DemoCase):
         self.assert_built_in(missing, "404 Not Found")
         self.assert_built_in(self.request("DELETE", "/"), "405 Method Not Allowed")
         self.assert_built_in(self.get("/cgi-bin/error.py"), "502 Bad Gateway")
+
+    def test_both_interpreters(self):
+        self.assertIn(b"<h1>Hello, here!</h1>", self.get("/cgi-bin/hello.py?name=here").body)
+        self.assertIn(b"<h1>Hello, here!</h1>", self.get("/cgi-bin/hello.pl?name=here").body)
 
 
 class ShippedFiles(unittest.TestCase):
@@ -373,6 +725,17 @@ class ShippedFiles(unittest.TestCase):
                                 "%s names the error page %s, which is not in the repository" % (path, page))
             for interpreter in re.findall(r"\bcgi\s+\S+\s+(\S+);", text):
                 self.assertTrue(os.access(interpreter, os.X_OK), "%s: %s cannot be run" % (path, interpreter))
+
+    def test_every_script_has_its_interpreter(self):
+        # The scripts of the site and the "cgi" lines of every configuration name the same endings.
+        directory = os.path.join(harness.REPO_ROOT, "www", "main", "cgi-bin")
+        endings = set(os.path.splitext(name)[1] for name in os.listdir(directory)
+                      if os.path.isfile(os.path.join(directory, name)) and not name.startswith("."))
+        self.assertEqual(endings - set([".txt"]), set(SCRIPTS))
+        for path in self.configurations():
+            with open(path) as stream:
+                text = re.sub(r"#.*", "", stream.read())
+            self.assertEqual(sorted(re.findall(r"\bcgi\s+(\S+)\s+\S+;", text)), sorted(SCRIPTS), path)
 
     def test_stylesheets_need_no_other_file(self):
         for directory in ("main", "second"):
