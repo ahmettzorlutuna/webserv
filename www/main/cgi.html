@@ -21,7 +21,8 @@
 <main>
 <h1>CGI</h1>
 <p class="lead">In <code>/cgi-bin</code> a file that ends with <code>.py</code> is not sent as it is: the server runs
-it with <code>python3</code> and answers with what the script prints.</p>
+it with <code>python3</code> and answers with what the script prints. A file that ends with <code>.pl</code> is run
+by <code>perl</code> in the same way.</p>
 <h2>GET: a query string</h2>
 <form method="get" action="/cgi-bin/hello.py">
 <label>Your name <input type="text" name="name" value="42"></label>
@@ -35,6 +36,20 @@ it with <code>python3</code> and answers with what the script prints.</p>
 <button type="submit">Send</button>
 </form>
 <p class="note"><code>form.py</code> reads the body of the request from its standard input.</p>
+<h2>Another interpreter</h2>
+<form method="get" action="/cgi-bin/hello.pl">
+<label>Your name <input type="text" name="name" value="42"></label>
+<button type="submit">Say hello in Perl</button>
+</form>
+<p class="note"><code>hello.pl</code> gives the same greeting as <code>hello.py</code>. The configuration names an
+interpreter for each ending: <code>cgi .py /usr/bin/python3;</code> and <code>cgi .pl /usr/bin/perl;</code></p>
+<h2>Cookies and a session</h2>
+<ul>
+<li><a href="/cgi-bin/cookie.py">cookie.py</a> keeps a choice in the browser: the cookie <code>lang</code> holds
+the language of a greeting.</li>
+<li><a href="/cgi-bin/session.py">session.py</a> keeps a name and a number of visits on the server: the cookie
+<code>SESSIONID</code> holds only an id.</li>
+</ul>
 <h2>More scripts</h2>
 <ul>
 <li><a href="/cgi-bin/env.py">env.py</a> prints the environment the server gives to a script.</li>
